@@ -17,7 +17,10 @@ const state = {
   storageMode: 'local-disk',
   networkUrls: [],
   tvsSummary: [],
-  selectedTargetTvIds: null, // null means "current TV only"
+  library: [],
+  selectedLibraryIds: new Set(),
+  selectedTargetTvIds: [], // defaults to [currentTvId] once loaded unless user chooses Library Only
+  targetExplicitlySet: false,
   tv: {
     id: 'tv-1',
     name: 'TV 1',
@@ -58,13 +61,24 @@ const slideCountLabel = document.getElementById('slideCountLabel');
 const networkLinks = document.getElementById('networkLinks');
 const connectionText = document.getElementById('connectionText');
 
+// Library DOM
+const libraryGrid = document.getElementById('libraryGrid');
+const libraryCountLabel = document.getElementById('libraryCountLabel');
+const libSelectedCount = document.getElementById('libSelectedCount');
+const libSelectAllBtn = document.getElementById('libSelectAllBtn');
+const libClearSelectBtn = document.getElementById('libClearSelectBtn');
+const bulkTargetTvSelect = document.getElementById('bulkTargetTvSelect');
+const bulkAddBtn = document.getElementById('bulkAddBtn');
+const bulkReplaceBtn = document.getElementById('bulkReplaceBtn');
+const bulkRemoveFromTvBtn = document.getElementById('bulkRemoveFromTvBtn');
+const bulkDeleteLibBtn = document.getElementById('bulkDeleteLibBtn');
+
 // Fleet DOM
 const tvFleetGrid = document.getElementById('tvFleetGrid');
 const activeTvTitle = document.getElementById('activeTvTitle');
 const activeTvUrlPreview = document.getElementById('activeTvUrlPreview');
 const openCurrentTvLink = document.getElementById('openCurrentTvLink');
 const launchTvPlaylistLink = document.getElementById('launchTvPlaylistLink');
-const composerHeading = document.getElementById('composerHeading');
 const playlistHeading = document.getElementById('playlistHeading');
 const settingsHeading = document.getElementById('settingsHeading');
 const copyTvUrlBtn = document.getElementById('copyTvUrlBtn');
@@ -72,6 +86,7 @@ const allTvLinksBtn = document.getElementById('allTvLinksBtn');
 const renameTvBtn = document.getElementById('renameTvBtn');
 const addTvBtn = document.getElementById('addTvBtn');
 const targetTvChecks = document.getElementById('targetTvChecks');
+const selectLibraryOnlyBtn = document.getElementById('selectLibraryOnlyBtn');
 const selectOnlyCurrentTvBtn = document.getElementById('selectOnlyCurrentTvBtn');
 const selectAllTvsBtn = document.getElementById('selectAllTvsBtn');
 const linksModal = document.getElementById('linksModal');
@@ -100,22 +115,43 @@ const closeEditModal = document.getElementById('closeEditModal');
 const cancelEditBtn = document.getElementById('cancelEditBtn');
 const saveEditBtn = document.getElementById('saveEditBtn');
 
-// Security, Privacy & Backup DOM
+// Auth & Security DOM
 const tvPrivacyBtn = document.getElementById('tvPrivacyBtn');
 const privacyLockBtn = document.getElementById('privacyLockBtn');
 const logoutBtn = document.getElementById('logoutBtn');
-const pinStatusBadge = document.getElementById('pinStatusBadge');
-const newPinInput = document.getElementById('newPinInput');
-const savePinBtn = document.getElementById('savePinBtn');
+const adminEmailSubtitle = document.getElementById('adminEmailSubtitle');
+const newPasswordInput = document.getElementById('newPasswordInput');
+const savePasswordBtn = document.getElementById('savePasswordBtn');
+const requireOtpCheckbox = document.getElementById('requireOtpCheckbox');
+const smtpStatusText = document.getElementById('smtpStatusText');
 const protectTvCheckbox = document.getElementById('protectTvCheckbox');
-const disablePinRow = document.getElementById('disablePinRow');
-const currentPinForDisable = document.getElementById('currentPinForDisable');
-const disablePinBtn = document.getElementById('disablePinBtn');
+const rotateRecoveryBtn = document.getElementById('rotateRecoveryBtn');
+const recoveryKeyBanner = document.getElementById('recoveryKeyBanner');
 const restoreBackupBtn = document.getElementById('restoreBackupBtn');
 const restoreFileInput = document.getElementById('restoreFileInput');
+
+// Login Overlay DOM
 const studioLockOverlay = document.getElementById('studioLockOverlay');
-const unlockPinInput = document.getElementById('unlockPinInput');
-const unlockPinBtn = document.getElementById('unlockPinBtn');
+const authTitle = document.getElementById('authTitle');
+const authSubtitle = document.getElementById('authSubtitle');
+const authLoginPanel = document.getElementById('authLoginPanel');
+const authOtpPanel = document.getElementById('authOtpPanel');
+const authForgotPanel = document.getElementById('authForgotPanel');
+const loginEmailInput = document.getElementById('loginEmailInput');
+const loginPasswordInput = document.getElementById('loginPasswordInput');
+const loginSubmitBtn = document.getElementById('loginSubmitBtn');
+const googleSignInWrap = document.getElementById('googleSignInWrap');
+const authLinksRow = document.getElementById('authLinksRow');
+const openForgotBtn = document.getElementById('openForgotBtn');
+const loginOtpInput = document.getElementById('loginOtpInput');
+const verifyOtpBtn = document.getElementById('verifyOtpBtn');
+const backToLoginFromOtpBtn = document.getElementById('backToLoginFromOtpBtn');
+const forgotEmailInput = document.getElementById('forgotEmailInput');
+const sendForgotOtpBtn = document.getElementById('sendForgotOtpBtn');
+const resetCodeInput = document.getElementById('resetCodeInput');
+const resetNewPasswordInput = document.getElementById('resetNewPasswordInput');
+const resetPasswordBtn = document.getElementById('resetPasswordBtn');
+const backToLoginBtn = document.getElementById('backToLoginBtn');
 const unlockError = document.getElementById('unlockError');
 
 const toastEl = document.getElementById('toast');
@@ -123,13 +159,24 @@ let toastTimer = null;
 let studioEventSource = null;
 let studioPollTimer = null;
 let lastSecAt = '';
-let securityState = { pinEnabled: false, authenticated: true, protectTv: true, privacyLocked: false };
+let googleInitialized = false;
+let securityState = {
+  needsInitialSetup: false,
+  authenticated: false,
+  adminEmail: 'kuldip2210h@gmail.com',
+  protectTv: false,
+  privacyLocked: false,
+  requireEmailOtp: false,
+  gmailSmtpConfigured: false,
+  googleClientId: null,
+  syncMode: 'sse'
+};
 
 function showToast(message) {
   toastEl.textContent = message;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3500);
 }
 
 function escapeHtml(str) {
@@ -146,11 +193,12 @@ function getTvShortPath(tvId) {
   return m ? `/tv/${m[1]}` : `/tv/${tvId}`;
 }
 
+function getTvShortLabel(tvId) {
+  const m = /^tv-(\d+)$/.exec(tvId);
+  return m ? m[1] : tvId;
+}
+
 function getBaseOrigin() {
-  if (Array.isArray(state.networkUrls) && state.networkUrls.length > 0) {
-    // Prefer LAN IP when on localhost if available, otherwise current origin
-    return window.location.origin;
-  }
   return window.location.origin;
 }
 
@@ -168,6 +216,64 @@ async function safeFetchJson(url, options = {}) {
     data = { error: res.status === 413 ? 'File is too large (max 4 MB per photo/GIF on cloud).' : (text || `HTTP ${res.status}`) };
   }
   return { res, data };
+}
+
+function showAuthStep(step) {
+  unlockError.textContent = '';
+  authLoginPanel.hidden = step !== 'login' && step !== 'setup';
+  authOtpPanel.hidden = step !== 'otp';
+  authForgotPanel.hidden = step !== 'forgot';
+
+  if (step === 'setup') {
+    authTitle.textContent = 'Create Admin Password';
+    authSubtitle.textContent = `First-time activation for ${securityState.adminEmail}`;
+    loginSubmitBtn.textContent = 'Create Password & Open Admin';
+    authLinksRow.hidden = true;
+  } else if (step === 'otp') {
+    authTitle.textContent = 'Gmail Verification';
+    authSubtitle.textContent = `Enter the 6-digit code sent to ${securityState.adminEmail}`;
+  } else if (step === 'forgot') {
+    authTitle.textContent = 'Forgot / Reset Password';
+    authSubtitle.textContent = `Reset using Gmail OTP or Recovery Key for ${securityState.adminEmail}`;
+  } else {
+    authTitle.textContent = 'Admin Login';
+    authSubtitle.textContent = `Authorized Gmail: ${securityState.adminEmail}`;
+    loginSubmitBtn.textContent = 'Sign In to Admin Panel';
+    authLinksRow.hidden = false;
+  }
+}
+
+function maybeInitGoogleSignIn() {
+  if (googleInitialized || !securityState.googleClientId || securityState.needsInitialSetup) return;
+  googleInitialized = true;
+  const script = document.createElement('script');
+  script.src = 'https://accounts.google.com/gsi/client';
+  script.async = true;
+  script.onload = () => {
+    if (!window.google?.accounts?.id) return;
+    window.google.accounts.id.initialize({
+      client_id: securityState.googleClientId,
+      callback: async (response) => {
+        unlockError.textContent = '';
+        const { res, data } = await safeFetchJson('/api/auth/google', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential: response.credential })
+        });
+        if (!res.ok) {
+          unlockError.textContent = data.error || 'Google sign-in denied.';
+          return;
+        }
+        await onAuthSuccess();
+      }
+    });
+    window.google.accounts.id.renderButton(googleSignInWrap, {
+      theme: 'filled_black',
+      size: 'large',
+      width: 340
+    });
+  };
+  document.head.appendChild(script);
 }
 
 function initGradientPresets() {
@@ -237,7 +343,7 @@ function renderPreview() {
     layer.appendChild(img);
   }
 
-  const displayText = text || (!mediaUrl && !isTextOnly ? `Preview for ${state.tv.name} — Select a photo/GIF or write text` : '');
+  const displayText = text || (!mediaUrl && !isTextOnly ? 'Live Preview — Upload 10+ photos or write text' : '');
   if (displayText) {
     const wrap = document.createElement('div');
     wrap.className = `slide-text-wrap pos-${style.position}`;
@@ -306,12 +412,11 @@ function clearComposer() {
 }
 
 function getSelectedTargetTvIds() {
-  const checked = Array.from(targetTvChecks.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
-  return checked.length > 0 ? checked : [state.currentTvId];
+  return Array.from(targetTvChecks.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
 }
 
 function renderTargetTvCheckboxes() {
-  const selectedSet = state.selectedTargetTvIds
+  const selectedSet = state.targetExplicitlySet
     ? new Set(state.selectedTargetTvIds)
     : new Set([state.currentTvId]);
 
@@ -323,12 +428,194 @@ function renderTargetTvCheckboxes() {
     cb.value = item.id;
     cb.checked = selectedSet.has(item.id);
     cb.addEventListener('change', () => {
+      state.targetExplicitlySet = true;
       state.selectedTargetTvIds = Array.from(targetTvChecks.querySelectorAll('input:checked')).map((x) => x.value);
     });
     lbl.appendChild(cb);
     lbl.appendChild(document.createTextNode(item.name));
     targetTvChecks.appendChild(lbl);
   });
+}
+
+function renderBulkTargetSelect() {
+  const prevVal = bulkTargetTvSelect.value;
+  bulkTargetTvSelect.innerHTML = '';
+  state.tvsSummary.forEach((item) => {
+    const opt = document.createElement('option');
+    opt.value = item.id;
+    opt.textContent = `${item.name} (${item.activeSlides})`;
+    bulkTargetTvSelect.appendChild(opt);
+  });
+  if (prevVal && state.tvsSummary.some((t) => t.id === prevVal)) {
+    bulkTargetTvSelect.value = prevVal;
+  } else {
+    bulkTargetTvSelect.value = state.currentTvId;
+  }
+}
+
+function renderLibrary() {
+  const items = state.library || [];
+  libraryCountLabel.textContent = `${items.length} media item(s) in library — click TV numbers (1–10) or select multiple photos to assign in bulk`;
+  libSelectedCount.textContent = `${state.selectedLibraryIds.size} selected`;
+
+  if (items.length === 0) {
+    libraryGrid.innerHTML = '<p style="color:var(--muted); font-size:0.9rem;">No uploaded photos/GIFs yet. Upload 10+ photos below and assign any subset to any TV!</p>';
+    return;
+  }
+
+  libraryGrid.innerHTML = '';
+  items.forEach((item) => {
+    const isSelected = state.selectedLibraryIds.has(item.id);
+    const assignedSet = new Set(item.assignedTvs || []);
+
+    const card = document.createElement('div');
+    card.className = `lib-card ${isSelected ? 'selected' : ''}`;
+
+    const thumb = document.createElement('div');
+    thumb.className = 'lib-thumb';
+    if (item.type === 'text' || !item.url) {
+      thumb.style.background = item.textStyle?.bgGradient || GRADIENTS[0];
+      thumb.textContent = (item.text || 'Text Slide').slice(0, 60);
+    } else {
+      const img = document.createElement('img');
+      img.src = item.url;
+      img.alt = item.originalName || 'Media';
+      thumb.appendChild(img);
+    }
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'lib-select-cb';
+    cb.checked = isSelected;
+    cb.addEventListener('click', (e) => e.stopPropagation());
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.selectedLibraryIds.add(item.id);
+      else state.selectedLibraryIds.delete(item.id);
+      renderLibrary();
+    });
+
+    const badge = document.createElement('span');
+    badge.className = `badge lib-type-badge ${item.type === 'gif' ? 'gif' : item.type === 'text' ? 'text' : ''}`;
+    badge.textContent = item.type || 'image';
+
+    thumb.appendChild(cb);
+    thumb.appendChild(badge);
+    thumb.addEventListener('click', () => {
+      if (state.selectedLibraryIds.has(item.id)) state.selectedLibraryIds.delete(item.id);
+      else state.selectedLibraryIds.add(item.id);
+      renderLibrary();
+    });
+
+    const title = document.createElement('div');
+    title.style.cssText = 'font-size:0.82rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;';
+    title.textContent = item.text || item.originalName || 'Media';
+
+    const pills = document.createElement('div');
+    pills.className = 'lib-tv-pills';
+    state.tvsSummary.forEach((tvItem) => {
+      const isOn = assignedSet.has(tvItem.id);
+      const pBtn = document.createElement('button');
+      pBtn.type = 'button';
+      pBtn.className = `lib-tv-btn ${isOn ? 'on' : ''}`;
+      pBtn.textContent = getTvShortLabel(tvItem.id);
+      pBtn.title = `${isOn ? 'Remove from' : 'Show on'} ${tvItem.name}`;
+      pBtn.addEventListener('click', () => toggleLibraryItemOnTv(item.id, tvItem.id, !isOn));
+      pills.appendChild(pBtn);
+    });
+
+    const footer = document.createElement('div');
+    footer.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:2px;';
+    const info = document.createElement('span');
+    info.style.cssText = 'font-size:0.74rem; color:var(--muted);';
+    info.textContent = `On ${assignedSet.size} TV(s)`;
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-sm btn-danger';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', () => deleteLibraryItem(item.id));
+    footer.append(info, delBtn);
+
+    card.append(thumb, title, pills, footer);
+    libraryGrid.appendChild(card);
+  });
+}
+
+async function toggleLibraryItemOnTv(libraryId, tvId, assigned) {
+  const { res, data } = await safeFetchJson('/api/library/toggle-tv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ libraryId, tvId, assigned, activeTvId: state.currentTvId })
+  });
+  if (res.ok) {
+    applyServerPayload(data);
+    showToast(assigned ? `Added to ${tvId.toUpperCase()}` : `Removed from ${tvId.toUpperCase()}`);
+  } else {
+    showToast(data.error || 'Could not update TV assignment.');
+  }
+}
+
+async function bulkAssignLibrary(mode) {
+  const libraryIds = Array.from(state.selectedLibraryIds);
+  if (libraryIds.length === 0) {
+    showToast('Select photos/GIFs from the Media Library first.');
+    return;
+  }
+  const targetTvId = bulkTargetTvSelect.value || state.currentTvId;
+  if (mode === 'replace' && !confirm(`Replace all slides on ${targetTvId.toUpperCase()} with these ${libraryIds.length} selected item(s)?`)) {
+    return;
+  }
+
+  const { res, data } = await safeFetchJson('/api/library/assign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      libraryIds,
+      tvIds: [targetTvId],
+      mode,
+      showNow: mode === 'replace',
+      activeTvId: state.currentTvId
+    })
+  });
+  if (res.ok) {
+    applyServerPayload(data);
+    const verb = mode === 'replace' ? 'Replaced playlist on' : mode === 'remove' ? 'Removed from' : 'Added to';
+    showToast(`${verb} ${targetTvId.toUpperCase()} (${libraryIds.length} item(s))!`);
+  } else {
+    showToast(data.error || 'Bulk action failed.');
+  }
+}
+
+async function deleteLibraryItem(libraryId) {
+  if (!confirm('Delete this media permanently from Library and all TVs?')) return;
+  const { res, data } = await safeFetchJson(`/api/library/${encodeURIComponent(libraryId)}?tvId=${encodeURIComponent(state.currentTvId)}`, {
+    method: 'DELETE'
+  });
+  if (res.ok) {
+    state.selectedLibraryIds.delete(libraryId);
+    applyServerPayload(data);
+    showToast('Media deleted permanently.');
+  } else {
+    showToast(data.error || 'Delete failed.');
+  }
+}
+
+async function bulkDeleteLibrary() {
+  const ids = Array.from(state.selectedLibraryIds);
+  if (ids.length === 0) {
+    showToast('Select items to delete first.');
+    return;
+  }
+  if (!confirm(`Delete ${ids.length} selected item(s) permanently from Library and all TVs?`)) return;
+  for (const id of ids) {
+    const { res, data } = await safeFetchJson(`/api/library/${encodeURIComponent(id)}?tvId=${encodeURIComponent(state.currentTvId)}`, {
+      method: 'DELETE'
+    });
+    if (res.ok) {
+      state.selectedLibraryIds.delete(id);
+      applyServerPayload(data);
+    }
+  }
+  showToast(`Deleted ${ids.length} item(s).`);
 }
 
 function renderTvFleet() {
@@ -353,11 +640,11 @@ function renderTvFleet() {
   openCurrentTvLink.href = tvPath;
   openCurrentTvLink.textContent = `▶ Open ${state.tv.name}`;
   launchTvPlaylistLink.href = tvPath;
-  composerHeading.textContent = `Send to ${state.tv.name}`;
   playlistHeading.textContent = `${state.tv.name} Playlist & Remote`;
   settingsHeading.textContent = `${state.tv.name} Slideshow Settings`;
 
   renderTargetTvCheckboxes();
+  renderBulkTargetSelect();
   renderNetworkLinks();
 }
 
@@ -377,7 +664,8 @@ function renderNetworkLinks() {
 
 async function switchTv(tvId) {
   state.currentTvId = tvId;
-  state.selectedTargetTvIds = null; // reset target to newly selected TV
+  state.targetExplicitlySet = false;
+  state.selectedTargetTvIds = [tvId];
   const url = new URL(window.location.href);
   url.searchParams.set('tv', tvId);
   window.history.replaceState({}, '', url);
@@ -387,7 +675,7 @@ async function switchTv(tvId) {
 async function submitSlide() {
   submitSlideBtn.disabled = true;
   const origLabel = submitSlideBtn.textContent;
-  submitSlideBtn.textContent = 'Sending...';
+  submitSlideBtn.textContent = 'Uploading...';
 
   try {
     const text = slideTextInput.value.trim();
@@ -421,13 +709,17 @@ async function submitSlide() {
 
         const { res, data } = await safeFetchJson('/api/slides/upload', { method: 'POST', body: formData });
         if (!res.ok) throw new Error(data.error || `Upload failed for ${file.name}`);
-        uploadedCount += (data.slides || []).length;
+        uploadedCount += (data.libraryItems || []).length;
         latestPayload = data;
       }
 
       if (latestPayload) applyServerPayload(latestPayload);
       clearComposer();
-      showToast(`Sent ${uploadedCount} slide(s) to ${targetTvIds.length} TV(s)!`);
+      showToast(
+        targetTvIds.length > 0
+          ? `Uploaded ${uploadedCount} item(s) to Library & ${targetTvIds.length} TV(s)!`
+          : `Uploaded ${uploadedCount} item(s) to Media Library! Select & assign to any TV above.`
+      );
     } else if (state.activeTab === 'url') {
       const url = mediaUrlInput.value.trim();
       if (!url) {
@@ -443,7 +735,7 @@ async function submitSlide() {
       if (!res.ok) throw new Error(data.error || 'Failed to add URL');
       applyServerPayload(data);
       clearComposer();
-      showToast(`Media URL sent to ${targetTvIds.length} TV(s)!`);
+      showToast(`Media URL added to Library${targetTvIds.length ? ` & ${targetTvIds.length} TV(s)` : ''}!`);
     } else {
       if (!text) {
         showToast('Write some text for the text slide.');
@@ -457,7 +749,7 @@ async function submitSlide() {
       if (!res.ok) throw new Error(data.error || 'Failed to create text slide');
       applyServerPayload(data);
       clearComposer();
-      showToast(`Text slide sent to ${targetTvIds.length} TV(s)!`);
+      showToast(`Text slide added to Library${targetTvIds.length ? ` & ${targetTvIds.length} TV(s)` : ''}!`);
     }
   } catch (err) {
     showToast(err.message || 'Something went wrong.');
@@ -473,7 +765,7 @@ function renderPlaylist() {
   slideCountLabel.textContent = `${activeCount} active of ${slides.length} total slides on ${state.tv.name}`;
 
   if (slides.length === 0) {
-    playlistContainer.innerHTML = `<p style="color: var(--muted); font-size: 0.9rem;">No slides on ${escapeHtml(state.tv.name)} yet. Upload a JPG, send a GIF, or add a text slide on the left.</p>`;
+    playlistContainer.innerHTML = `<p style="color: var(--muted); font-size: 0.9rem;">No slides on ${escapeHtml(state.tv.name)} yet. Assign photos from the Media Library above or upload below.</p>`;
     return;
   }
 
@@ -542,7 +834,7 @@ function renderPlaylist() {
     const delBtn = document.createElement('button');
     delBtn.className = 'btn btn-sm btn-danger';
     delBtn.textContent = '✕';
-    delBtn.title = 'Delete slide';
+    delBtn.title = `Remove from ${state.tv.name}`;
     delBtn.onclick = () => deleteSlide(slide.id);
 
     actions.append(showBtn, upBtn, downBtn, editBtn, toggleBtn, delBtn);
@@ -577,13 +869,13 @@ async function toggleSlideActive(slide) {
 }
 
 async function deleteSlide(id) {
-  if (!confirm(`Delete this slide from ${state.tv.name}?`)) return;
+  if (!confirm(`Remove this slide from ${state.tv.name}? (It stays in Media Library if used there)`)) return;
   const { res, data } = await safeFetchJson(`/api/slides/${id}?tvId=${encodeURIComponent(state.currentTvId)}`, {
     method: 'DELETE'
   });
   if (res.ok) {
     applyServerPayload(data);
-    showToast('Slide removed.');
+    showToast('Slide removed from TV.');
   } else {
     showToast(data.error || 'Failed to remove slide.');
   }
@@ -676,21 +968,26 @@ function applyServerPayload(payload) {
   if (payload.storageMode) state.storageMode = payload.storageMode;
   if (Array.isArray(payload.networkUrls)) state.networkUrls = payload.networkUrls;
   if (Array.isArray(payload.tvsSummary)) state.tvsSummary = payload.tvsSummary;
+  if (Array.isArray(payload.library)) state.library = payload.library;
   if (payload.tv) state.tv = payload.tv;
 
   syncSettingsInputs(state.tv.settings || {});
   renderTvFleet();
+  renderLibrary();
   renderPlaylist();
   renderPreview();
   updateSecurityUI();
 }
 
 function updateSecurityUI() {
-  pinStatusBadge.textContent = securityState.pinEnabled ? 'PIN Active' : 'No PIN';
-  pinStatusBadge.className = `badge ${securityState.pinEnabled ? 'gif' : 'text'}`;
-  logoutBtn.hidden = !securityState.pinEnabled;
-  disablePinRow.style.display = securityState.pinEnabled ? 'flex' : 'none';
-  protectTvCheckbox.checked = securityState.protectTv !== false;
+  adminEmailSubtitle.textContent = `Authorized Gmail: ${securityState.adminEmail}`;
+  loginEmailInput.value = securityState.adminEmail;
+  forgotEmailInput.value = securityState.adminEmail;
+  protectTvCheckbox.checked = securityState.protectTv === true;
+  requireOtpCheckbox.checked = securityState.requireEmailOtp === true;
+  smtpStatusText.textContent = securityState.gmailSmtpConfigured
+    ? 'Gmail SMTP Active'
+    : 'Needs GMAIL_APP_PASSWORD env';
 
   tvPrivacyBtn.textContent = state.tv.privacyLocked ? '🔒 This TV Lock: ON' : '🔒 This TV Lock: OFF';
   tvPrivacyBtn.classList.toggle('btn-danger', Boolean(state.tv.privacyLocked));
@@ -698,7 +995,12 @@ function updateSecurityUI() {
   privacyLockBtn.textContent = securityState.privacyLocked ? '🔒 Lock All TVs: ON' : '🔒 Lock All TVs: OFF';
   privacyLockBtn.classList.toggle('btn-danger', Boolean(securityState.privacyLocked));
 
-  studioLockOverlay.classList.toggle('open', Boolean(securityState.pinEnabled && !securityState.authenticated));
+  const locked = !securityState.authenticated;
+  studioLockOverlay.classList.toggle('open', locked);
+  if (locked) {
+    showAuthStep(securityState.needsInitialSetup ? 'setup' : 'login');
+    maybeInitGoogleSignIn();
+  }
 }
 
 async function loadInitialState() {
@@ -725,22 +1027,8 @@ function connectSSE() {
   es.addEventListener('connected', () => {
     connectionText.textContent = 'Live Sync Connected';
   });
-  es.addEventListener('state', (e) => {
-    try {
-      const payload = JSON.parse(e.data);
-      if (payload.version) state.version = payload.version;
-      if (payload.tvs && payload.tvs[state.currentTvId]) {
-        state.tv = payload.tvs[state.currentTvId];
-        state.tvsSummary = Object.values(payload.tvs).map((t) => ({
-          id: t.id,
-          name: t.name,
-          totalSlides: t.slides.length,
-          activeSlides: t.slides.filter((s) => s.active !== false).length,
-          privacyLocked: t.privacyLocked
-        }));
-        applyServerPayload({ tv: state.tv, tvsSummary: state.tvsSummary, version: payload.version });
-      }
-    } catch {}
+  es.addEventListener('state', () => {
+    loadInitialState();
   });
   es.addEventListener('security', (e) => {
     try {
@@ -758,7 +1046,7 @@ function connectSSE() {
 function startStudioSyncLoop() {
   if (studioPollTimer) clearInterval(studioPollTimer);
   studioPollTimer = setInterval(async () => {
-    if (securityState.pinEnabled && !securityState.authenticated) return;
+    if (!securityState.authenticated) return;
     try {
       const { res, data } = await safeFetchJson(
         `/api/sync?tvId=${encodeURIComponent(state.currentTvId)}&version=${state.version}&secAt=${encodeURIComponent(lastSecAt)}`
@@ -772,75 +1060,146 @@ function startStudioSyncLoop() {
   }, 5000);
 }
 
-async function initStudio() {
-  const { data } = await safeFetchJson('/api/auth/status');
-  securityState = data;
-  updateSecurityUI();
-  if (!securityState.pinEnabled || securityState.authenticated) {
-    await loadInitialState();
-    connectSSE();
-    startStudioSyncLoop();
-  }
-}
-
-async function unlockStudio() {
-  unlockError.textContent = '';
-  const pin = unlockPinInput.value.trim();
-  const { res, data } = await safeFetchJson('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin })
-  });
-  if (!res.ok) {
-    unlockError.textContent = data.error || 'Invalid PIN';
-    return;
-  }
-  unlockPinInput.value = '';
-  securityState = { ...securityState, ...data, authenticated: true };
+async function onAuthSuccess() {
+  securityState.authenticated = true;
+  securityState.needsInitialSetup = false;
   updateSecurityUI();
   await loadInitialState();
   connectSSE();
   startStudioSyncLoop();
 }
 
-async function savePin() {
-  const pin = newPinInput.value.trim();
-  if (pin.length < 4) {
-    showToast('PIN must be at least 4 characters.');
+async function initStudio() {
+  const { data } = await safeFetchJson('/api/auth/status');
+  securityState = data;
+  updateSecurityUI();
+  if (securityState.authenticated) {
+    await onAuthSuccess();
+  }
+}
+
+async function handleLoginOrSetup() {
+  unlockError.textContent = '';
+  const email = loginEmailInput.value.trim();
+  const password = loginPasswordInput.value.trim();
+
+  if (securityState.needsInitialSetup) {
+    const { res, data } = await safeFetchJson('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, protectTv: protectTvCheckbox.checked })
+    });
+    if (!res.ok) {
+      unlockError.textContent = data.error || 'Setup failed';
+      return;
+    }
+    loginPasswordInput.value = '';
+    if (data.recoveryKey) {
+      recoveryKeyBanner.hidden = false;
+      recoveryKeyBanner.textContent = `SAVE THIS RECOVERY KEY (used if you forget password): ${data.recoveryKey}`;
+      showToast('Admin password created! Save your Recovery Key shown in Security panel.');
+    }
+    await onAuthSuccess();
+    return;
+  }
+
+  const { res, data } = await safeFetchJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  });
+  if (!res.ok) {
+    unlockError.textContent = data.error || 'Invalid Gmail or Password';
+    return;
+  }
+  loginPasswordInput.value = '';
+  if (data.otpRequired) {
+    showAuthStep('otp');
+    return;
+  }
+  await onAuthSuccess();
+}
+
+async function verifyLoginOtp() {
+  unlockError.textContent = '';
+  const otp = loginOtpInput.value.trim();
+  const { res, data } = await safeFetchJson('/api/auth/verify-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ otp })
+  });
+  if (!res.ok) {
+    unlockError.textContent = data.error || 'Invalid OTP';
+    return;
+  }
+  loginOtpInput.value = '';
+  await onAuthSuccess();
+}
+
+async function sendForgotOtp() {
+  unlockError.textContent = '';
+  const email = forgotEmailInput.value.trim();
+  const { res, data } = await safeFetchJson('/api/auth/forgot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email })
+  });
+  if (!res.ok) {
+    unlockError.textContent = data.error || 'Could not send OTP';
+    return;
+  }
+  unlockError.style.color = data.smtpConfigured ? '#6ee7b7' : '#fcd34d';
+  unlockError.textContent = data.message;
+}
+
+async function resetPassword() {
+  unlockError.style.color = '#fca5a5';
+  unlockError.textContent = '';
+  const email = forgotEmailInput.value.trim();
+  const code = resetCodeInput.value.trim();
+  const newPassword = resetNewPasswordInput.value.trim();
+
+  const { res, data } = await safeFetchJson('/api/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, code, newPassword })
+  });
+  if (!res.ok) {
+    unlockError.textContent = data.error || 'Password reset failed';
+    return;
+  }
+  resetCodeInput.value = '';
+  resetNewPasswordInput.value = '';
+  showToast('Password reset successful!');
+  await onAuthSuccess();
+}
+
+async function savePassword() {
+  const password = newPasswordInput.value.trim();
+  if (password.length < 6) {
+    showToast('Password must be at least 6 characters.');
     return;
   }
   const { res, data } = await safeFetchJson('/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin, protectTv: protectTvCheckbox.checked })
+    body: JSON.stringify({ email: securityState.adminEmail, password, protectTv: protectTvCheckbox.checked })
   });
   if (!res.ok) {
-    showToast(data.error || 'Failed to save PIN.');
+    showToast(data.error || 'Failed to update password.');
     return;
   }
-  newPinInput.value = '';
-  securityState.pinEnabled = true;
-  securityState.authenticated = true;
-  securityState.protectTv = data.protectTv;
-  updateSecurityUI();
-  showToast('Admin PIN enabled! Studio & TVs are protected.');
+  newPasswordInput.value = '';
+  showToast('Admin password updated!');
 }
 
-async function disablePin() {
-  const currentPin = currentPinForDisable.value.trim();
-  const { res, data } = await safeFetchJson('/api/security', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ disablePin: true, currentPin })
-  });
-  if (!res.ok) {
-    showToast(data.error || 'Could not remove PIN.');
-    return;
+async function rotateRecoveryKey() {
+  const { res, data } = await safeFetchJson('/api/auth/rotate-recovery', { method: 'POST' });
+  if (res.ok && data.recoveryKey) {
+    recoveryKeyBanner.hidden = false;
+    recoveryKeyBanner.textContent = `NEW RECOVERY KEY (save safely): ${data.recoveryKey}`;
+    showToast('New Recovery Key generated!');
   }
-  currentPinForDisable.value = '';
-  securityState.pinEnabled = false;
-  updateSecurityUI();
-  showToast('PIN lock removed.');
 }
 
 async function toggleGlobalPrivacyLock() {
@@ -871,7 +1230,6 @@ async function toggleCurrentTvPrivacy() {
 }
 
 async function updateProtectTv() {
-  if (!securityState.pinEnabled) return;
   const { res, data } = await safeFetchJson('/api/security', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -880,8 +1238,23 @@ async function updateProtectTv() {
   if (res.ok) {
     securityState.protectTv = data.protectTv;
     updateSecurityUI();
-    showToast(data.protectTv ? 'All TV Displays are now PIN-protected.' : 'TV Displays are open while Admin stays PIN-locked.');
+    showToast(data.protectTv ? 'All TV Displays now require login.' : 'TV Displays play directly while Admin remains locked.');
   }
+}
+
+async function updateRequireOtp() {
+  const { res, data } = await safeFetchJson('/api/security', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requireEmailOtp: requireOtpCheckbox.checked })
+  });
+  if (!res.ok) {
+    requireOtpCheckbox.checked = false;
+    showToast(data.error || 'Could not enable Gmail OTP.');
+    return;
+  }
+  securityState.requireEmailOtp = data.requireEmailOtp;
+  showToast(data.requireEmailOtp ? 'Gmail 6-digit OTP enabled for logins!' : 'Gmail 2FA OTP disabled.');
 }
 
 async function logoutStudio() {
@@ -1008,14 +1381,25 @@ dropzone.addEventListener('drop', (e) => {
 submitSlideBtn.addEventListener('click', submitSlide);
 clearComposerBtn.addEventListener('click', clearComposer);
 saveSettingsBtn.addEventListener('click', saveSettings);
-savePinBtn.addEventListener('click', savePin);
-disablePinBtn.addEventListener('click', disablePin);
+savePasswordBtn.addEventListener('click', savePassword);
+rotateRecoveryBtn.addEventListener('click', rotateRecoveryKey);
 tvPrivacyBtn.addEventListener('click', toggleCurrentTvPrivacy);
 privacyLockBtn.addEventListener('click', toggleGlobalPrivacyLock);
 protectTvCheckbox.addEventListener('change', updateProtectTv);
+requireOtpCheckbox.addEventListener('change', updateRequireOtp);
 logoutBtn.addEventListener('click', logoutStudio);
-unlockPinBtn.addEventListener('click', unlockStudio);
-unlockPinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockStudio(); });
+
+// Auth overlay wiring
+loginSubmitBtn.addEventListener('click', handleLoginOrSetup);
+loginPasswordInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleLoginOrSetup(); });
+verifyOtpBtn.addEventListener('click', verifyLoginOtp);
+openForgotBtn.addEventListener('click', () => showAuthStep('forgot'));
+backToLoginBtn.addEventListener('click', () => showAuthStep('login'));
+backToLoginFromOtpBtn.addEventListener('click', () => showAuthStep('login'));
+sendForgotOtpBtn.addEventListener('click', sendForgotOtp);
+resetPasswordBtn.addEventListener('click', resetPassword);
+
+// Backup & Fleet wiring
 restoreBackupBtn.addEventListener('click', () => restoreFileInput.click());
 restoreFileInput.addEventListener('change', (e) => handleRestoreFile(e.target.files[0]));
 
@@ -1029,14 +1413,36 @@ linksModal.addEventListener('click', (e) => { if (e.target === linksModal) links
 renameTvBtn.addEventListener('click', renameCurrentTv);
 addTvBtn.addEventListener('click', addNewTv);
 
+// Target TV multi-select wiring
+selectLibraryOnlyBtn.addEventListener('click', () => {
+  state.targetExplicitlySet = true;
+  state.selectedTargetTvIds = [];
+  renderTargetTvCheckboxes();
+});
 selectOnlyCurrentTvBtn.addEventListener('click', () => {
+  state.targetExplicitlySet = true;
   state.selectedTargetTvIds = [state.currentTvId];
   renderTargetTvCheckboxes();
 });
 selectAllTvsBtn.addEventListener('click', () => {
+  state.targetExplicitlySet = true;
   state.selectedTargetTvIds = state.tvsSummary.map((t) => t.id);
   renderTargetTvCheckboxes();
 });
+
+// Central Library bulk wiring
+libSelectAllBtn.addEventListener('click', () => {
+  state.library.forEach((l) => state.selectedLibraryIds.add(l.id));
+  renderLibrary();
+});
+libClearSelectBtn.addEventListener('click', () => {
+  state.selectedLibraryIds.clear();
+  renderLibrary();
+});
+bulkAddBtn.addEventListener('click', () => bulkAssignLibrary('add'));
+bulkReplaceBtn.addEventListener('click', () => bulkAssignLibrary('replace'));
+bulkRemoveFromTvBtn.addEventListener('click', () => bulkAssignLibrary('remove'));
+bulkDeleteLibBtn.addEventListener('click', bulkDeleteLibrary);
 
 document.querySelectorAll('[data-tv-action]').forEach((btn) => {
   btn.addEventListener('click', () => sendTvControl(btn.dataset.tvAction));

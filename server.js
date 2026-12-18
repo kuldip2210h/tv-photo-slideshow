@@ -1,5 +1,6 @@
 const express = require('express');
 const multer = require('multer');
+const nodemailer = require('nodemailer');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
@@ -17,6 +18,7 @@ const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.
 const SESSION_COOKIE_NAME = 'tv_studio_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const DEFAULT_TV_COUNT = 10;
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'kuldip2210h@gmail.com').trim().toLowerCase();
 
 const DEFAULT_TV_SETTINGS = {
   duration: 6,
@@ -47,10 +49,11 @@ function createDefaultTv(tvId, displayName) {
     slides: [
       {
         id: `${tvId}-welcome`,
+        libraryId: null,
         type: 'text',
         url: null,
         originalName: 'Welcome Slide',
-        text: `${displayName || tvId.toUpperCase().replace('-', ' ')} Ready!\nUpload JPG photos, send GIFs, or write text from the Admin Panel.`,
+        text: `${displayName || tvId.toUpperCase().replace('-', ' ')} Ready!\nAssign photos, GIFs, or text from the Admin Panel.`,
         textStyle: {
           position: 'center',
           color: '#ffffff',
@@ -87,7 +90,6 @@ function normalizeState(parsed) {
       tvs[tvId] = normalizeTv(tvId, rawTv);
     }
   } else if (parsed && Array.isArray(parsed.slides)) {
-    // Migrate legacy single-TV state seamlessly into tv-1
     tvs['tv-1'] = normalizeTv('tv-1', {
       name: 'TV 1',
       settings: parsed.settings,
@@ -103,9 +105,41 @@ function normalizeState(parsed) {
     }
   }
 
+  const library = Array.isArray(parsed?.library) ? [...parsed.library] : [];
+  const libById = new Map(library.map((item) => [item.id, item]));
+  const libBySig = new Map(library.map((item) => [`${item.type}|${item.url || ''}|${item.text || ''}`, item]));
+
+  // Auto-sync any non-welcome slides from TVs into the central Media Library
+  for (const tv of Object.values(tvs)) {
+    for (const slide of tv.slides) {
+      if (slide.id === `${tv.id}-welcome`) continue;
+      if (slide.libraryId && libById.has(slide.libraryId)) continue;
+      const sig = `${slide.type}|${slide.url || ''}|${slide.text || ''}`;
+      if (libBySig.has(sig)) {
+        slide.libraryId = libBySig.get(sig).id;
+        continue;
+      }
+      const libItem = {
+        id: slide.libraryId || crypto.randomUUID(),
+        type: slide.type || 'image',
+        url: slide.url || null,
+        originalName: slide.originalName || 'Media',
+        text: slide.text || '',
+        textStyle: sanitizeTextStyle(slide.textStyle || {}),
+        duration: slide.duration || null,
+        createdAt: slide.createdAt || new Date().toISOString()
+      };
+      slide.libraryId = libItem.id;
+      library.push(libItem);
+      libById.set(libItem.id, libItem);
+      libBySig.set(sig, libItem);
+    }
+  }
+
   return {
     version: Number(parsed?.version) || 1,
     updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : 'init',
+    library,
     tvs
   };
 }
@@ -135,7 +169,19 @@ function buildTvsSummary(state) {
   });
 }
 
+function buildLibraryWithAssignments(state) {
+  const orderedIds = getOrderedTvIds(state.tvs);
+  return (state.library || []).map((item) => {
+    const assignedTvs = orderedIds.filter((tid) =>
+      state.tvs[tid].slides.some((s) => s.libraryId === item.id || (item.url && s.url === item.url))
+    );
+    return { ...item, assignedTvs };
+  });
+}
+
 function isMediaReferencedAnywhere(state, url) {
+  if (!url) return false;
+  if ((state.library || []).some((l) => l.url === url)) return true;
   for (const tv of Object.values(state.tvs)) {
     if (tv.slides.some((s) => s.url === url)) return true;
   }
@@ -185,26 +231,67 @@ async function writeState(state) {
   return normalized;
 }
 
+function hashSecret(secret) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(secret), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifySecret(secret, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, expectedHex] = storedHash.split(':');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = crypto.scryptSync(String(secret), salt, 64);
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
 async function readSecurityConfig() {
   try {
     const existing = await storageAdapter.readJson('security.json');
     if (existing && typeof existing.sessionSecret === 'string' && existing.sessionSecret.length >= 32) {
-      return {
-        pinHash: typeof existing.pinHash === 'string' ? existing.pinHash : null,
+      const migratedPassHash = existing.passwordHash || existing.pinHash || null;
+      let passwordHash = typeof migratedPassHash === 'string' ? migratedPassHash : null;
+      let recoveryKeyHash = typeof existing.recoveryKeyHash === 'string' ? existing.recoveryKeyHash : null;
+      let changed = false;
+
+      if (!passwordHash && process.env.ADMIN_INITIAL_PASSWORD) {
+        passwordHash = hashSecret(process.env.ADMIN_INITIAL_PASSWORD.trim());
+        changed = true;
+      }
+      if (!recoveryKeyHash && process.env.ADMIN_RECOVERY_KEY) {
+        recoveryKeyHash = hashSecret(process.env.ADMIN_RECOVERY_KEY.trim());
+        changed = true;
+      }
+
+      const cfg = {
+        adminEmail: ADMIN_EMAIL,
+        passwordHash,
+        recoveryKeyHash,
+        requireEmailOtp: existing.requireEmailOtp === true,
+        otpState: existing.otpState || null,
         sessionSecret: existing.sessionSecret,
-        protectTv: existing.protectTv !== false,
+        protectTv: existing.protectTv === true,
         privacyLocked: existing.privacyLocked === true,
         updatedAt: typeof existing.updatedAt === 'string' ? existing.updatedAt : 'init'
       };
+      if (changed) {
+        await writeSecurityConfig(cfg);
+      }
+      return cfg;
     }
   } catch {
     // Recreate security config if corrupted
   }
 
   const fresh = {
-    pinHash: null,
+    adminEmail: ADMIN_EMAIL,
+    passwordHash: process.env.ADMIN_INITIAL_PASSWORD ? hashSecret(process.env.ADMIN_INITIAL_PASSWORD.trim()) : null,
+    recoveryKeyHash: process.env.ADMIN_RECOVERY_KEY ? hashSecret(process.env.ADMIN_RECOVERY_KEY.trim()) : null,
+    requireEmailOtp: false,
+    otpState: null,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
-    protectTv: true,
+    protectTv: false,
     privacyLocked: false,
     updatedAt: new Date().toISOString()
   };
@@ -217,19 +304,30 @@ async function writeSecurityConfig(cfg) {
   await storageAdapter.writeJson('security.json', cfg);
 }
 
-function hashPin(pin) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(String(pin), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+function isGmailSmtpConfigured() {
+  return Boolean(process.env.GMAIL_APP_PASSWORD || (process.env.SMTP_USER && process.env.SMTP_PASS));
 }
 
-function verifyPin(pin, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, expectedHex] = storedHash.split(':');
-  const expectedBuf = Buffer.from(expectedHex, 'hex');
-  const actualBuf = crypto.scryptSync(String(pin), salt, 64);
-  if (expectedBuf.length !== actualBuf.length) return false;
-  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+async function sendGmailOtp(toEmail, otpCode, purposeLabel) {
+  const user = process.env.SMTP_USER || ADMIN_EMAIL;
+  const pass = process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+  if (!pass) {
+    throw new Error('Gmail SMTP is not configured.');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT || 465),
+    secure: process.env.SMTP_PORT ? Number(process.env.SMTP_PORT) === 465 : true,
+    auth: { user, pass }
+  });
+
+  await transporter.sendMail({
+    from: `"TV Admin Security" <${user}>`,
+    to: toEmail,
+    subject: `TV Admin Verification Code: ${otpCode}`,
+    text: `Your TV Slideshow Admin ${purposeLabel} verification code is: ${otpCode}\n\nThis code expires in 10 minutes. If you did not request this, ignore this email.`
+  });
 }
 
 function parseCookies(req) {
@@ -249,15 +347,15 @@ function parseCookies(req) {
   return cookies;
 }
 
-function createSessionToken(secret) {
+function createSessionToken(secret, email) {
   const payload = Buffer.from(
-    JSON.stringify({ exp: Date.now() + SESSION_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') })
+    JSON.stringify({ email, exp: Date.now() + SESSION_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') })
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token, secret) {
+function verifySessionToken(token, secret, expectedEmail) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return false;
   const [payload, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
@@ -266,7 +364,11 @@ function verifySessionToken(token, secret) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
   try {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return typeof decoded.exp === 'number' && decoded.exp > Date.now();
+    return (
+      typeof decoded.exp === 'number' &&
+      decoded.exp > Date.now() &&
+      decoded.email === expectedEmail
+    );
   } catch {
     return false;
   }
@@ -280,12 +382,12 @@ function buildCookieHeader(req, value, maxAgeSec) {
 
 async function isAuthenticated(req) {
   const sec = await readSecurityConfig();
-  if (!sec.pinHash) return true;
+  if (!sec.passwordHash) return false; // Admin ALWAYS requires password setup or login
   const cookies = parseCookies(req);
-  return verifySessionToken(cookies[SESSION_COOKIE_NAME], sec.sessionSecret);
+  return verifySessionToken(cookies[SESSION_COOKIE_NAME], sec.sessionSecret, sec.adminEmail);
 }
 
-// Rate limiter for PIN attempts
+// Rate limiter for auth endpoints
 const loginAttempts = new Map();
 const MAX_ATTEMPTS = 5;
 const LOCK_WINDOW_MS = 5 * 60 * 1000;
@@ -321,15 +423,15 @@ function clearRateLimit(ip) {
 
 function hasValidImageMagicBytes(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true; // JPEG
-  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true; // PNG
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
   const head6 = buf.subarray(0, 6).toString('ascii');
-  if (head6 === 'GIF87a' || head6 === 'GIF89a') return true; // GIF
-  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return true; // WebP
-  if (buf[0] === 0x42 && buf[1] === 0x4d) return true; // BMP
+  if (head6 === 'GIF87a' || head6 === 'GIF89a') return true;
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return true;
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return true;
   if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('ascii');
-    if (brand === 'avif' || brand === 'avis' || brand === 'mif1') return true; // AVIF
+    if (brand === 'avif' || brand === 'avis' || brand === 'mif1') return true;
   }
   return false;
 }
@@ -406,14 +508,14 @@ app.use((_req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' https: http: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    "default-src 'self'; img-src 'self' https: http: blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com; script-src 'self' https://accounts.google.com; frame-src https://accounts.google.com; connect-src 'self' https://accounts.google.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
   next();
 });
 
 app.use(express.json({ limit: '5mb' }));
 
-// Static UI shell assets (CSS & JS only; HTML templates live in views/ and are explicitly routed)
+// Static UI shell assets
 app.use('/css', express.static(path.join(PUBLIC_DIR, 'css')));
 app.use('/js', express.static(path.join(PUBLIC_DIR, 'js')));
 
@@ -430,37 +532,41 @@ app.get('/tv/:tvId', (_req, res) => {
   res.sendFile(path.join(VIEWS_DIR, 'tv.html'));
 });
 
-// Dedicated Admin Panel Route (only reachable via /admin)
+// Dedicated Admin Panel Route
 app.get('/admin', (_req, res) => {
   res.sendFile(path.join(VIEWS_DIR, 'admin.html'));
 });
 
 const requireStudioAuth = asyncHandler(async (req, res, next) => {
   if (!(await isAuthenticated(req))) {
-    return res.status(401).json({ error: 'Authentication required. Please unlock with your PIN.' });
+    return res.status(401).json({ error: 'Admin login required.' });
   }
   next();
 });
 
 const requireTvOrStudioAuth = asyncHandler(async (req, res, next) => {
   const sec = await readSecurityConfig();
-  if (sec.pinHash && sec.protectTv && !(await isAuthenticated(req))) {
-    return res.status(401).json({ error: 'TV & Photos are PIN-protected. Please unlock.' });
+  if (sec.protectTv && !(await isAuthenticated(req))) {
+    return res.status(401).json({ error: 'TV & Photos require login.' });
   }
   next();
 });
 
 // ========================
-// AUTH & SECURITY ROUTES
+// AUTH & GMAIL SECURITY ROUTES
 // ========================
 app.get('/api/auth/status', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const sec = await readSecurityConfig();
   res.json({
-    pinEnabled: Boolean(sec.pinHash),
+    needsInitialSetup: !sec.passwordHash,
     authenticated: await isAuthenticated(req),
+    adminEmail: sec.adminEmail,
     protectTv: sec.protectTv,
     privacyLocked: sec.privacyLocked,
+    requireEmailOtp: sec.requireEmailOtp,
+    gmailSmtpConfigured: isGmailSmtpConfigured(),
+    googleClientId: process.env.GOOGLE_CLIENT_ID || null,
     syncMode: process.env.VERCEL ? 'poll' : 'sse'
   });
 }));
@@ -468,24 +574,40 @@ app.get('/api/auth/status', asyncHandler(async (req, res) => {
 app.post('/api/auth/setup', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const sec = await readSecurityConfig();
-  if (sec.pinHash && !(await isAuthenticated(req))) {
-    return res.status(401).json({ error: 'Unlock with your current PIN before changing it.' });
+  if (sec.passwordHash && !(await isAuthenticated(req))) {
+    return res.status(401).json({ error: 'Please sign in before changing your password.' });
   }
 
-  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-  if (pin.length < 4 || pin.length > 24) {
-    return res.status(400).json({ error: 'PIN / Passcode must be 4 to 24 characters.' });
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : sec.adminEmail;
+  if (email !== sec.adminEmail) {
+    return res.status(403).json({ error: `Only authorized Gmail (${sec.adminEmail}) is allowed.` });
   }
 
-  sec.pinHash = hashPin(pin);
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+  if (password.length < 6 || password.length > 64) {
+    return res.status(400).json({ error: 'Password must be 6 to 64 characters.' });
+  }
+
+  sec.passwordHash = hashSecret(password);
+  let generatedRecoveryKey = null;
+  if (!sec.recoveryKeyHash || req.body?.rotateRecovery === true) {
+    generatedRecoveryKey = `TV-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    sec.recoveryKeyHash = hashSecret(generatedRecoveryKey);
+  }
   if (typeof req.body?.protectTv === 'boolean') {
     sec.protectTv = req.body.protectTv;
   }
   await writeSecurityConfig(sec);
 
-  const token = createSessionToken(sec.sessionSecret);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
-  res.json({ ok: true, pinEnabled: true, authenticated: true, protectTv: sec.protectTv });
+  res.json({
+    ok: true,
+    authenticated: true,
+    needsInitialSetup: false,
+    recoveryKey: generatedRecoveryKey,
+    protectTv: sec.protectTv
+  });
 }));
 
 app.post('/api/auth/login', asyncHandler(async (req, res) => {
@@ -497,26 +619,207 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
   }
 
   const sec = await readSecurityConfig();
-  if (!sec.pinHash) {
-    return res.json({ ok: true, pinEnabled: false, authenticated: true });
+  if (!sec.passwordHash) {
+    return res.status(400).json({ error: 'Initial admin password is not set yet.' });
   }
 
-  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-  if (!verifyPin(pin, sec.pinHash)) {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+
+  if (email !== sec.adminEmail || !verifySecret(password, sec.passwordHash)) {
     recordFailedAttempt(ip);
-    return res.status(401).json({ error: 'Incorrect PIN.' });
+    return res.status(401).json({ error: 'Invalid Gmail or Password.' });
   }
 
   clearRateLimit(ip);
-  const token = createSessionToken(sec.sessionSecret);
+
+  // If Gmail 2FA OTP is enabled and SMTP is configured, send 6-digit OTP to Gmail
+  if (sec.requireEmailOtp && isGmailSmtpConfigured()) {
+    const code = String(crypto.randomInt(100000, 999999));
+    sec.otpState = {
+      codeHash: hashSecret(code),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      purpose: 'login',
+      attempts: 0
+    };
+    await writeSecurityConfig(sec);
+    await sendGmailOtp(sec.adminEmail, code, 'Login');
+    return res.json({
+      ok: true,
+      otpRequired: true,
+      message: `Verification code sent to ${sec.adminEmail}`
+    });
+  }
+
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({
     ok: true,
-    pinEnabled: true,
     authenticated: true,
     protectTv: sec.protectTv,
     privacyLocked: sec.privacyLocked
   });
+}));
+
+app.post('/api/auth/verify-otp', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const rate = checkRateLimit(ip);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: `Too many attempts. Try again in ${rate.retryAfter}s.` });
+  }
+
+  const sec = await readSecurityConfig();
+  const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+  const stateOtp = sec.otpState;
+
+  if (!stateOtp || stateOtp.purpose !== 'login' || Date.now() > stateOtp.expiresAt) {
+    return res.status(400).json({ error: 'OTP expired or not requested. Please login again.' });
+  }
+  if (stateOtp.attempts >= 5) {
+    return res.status(429).json({ error: 'Too many invalid OTP attempts. Please login again.' });
+  }
+  if (!verifySecret(otp, stateOtp.codeHash)) {
+    stateOtp.attempts += 1;
+    await writeSecurityConfig(sec);
+    recordFailedAttempt(ip);
+    return res.status(401).json({ error: 'Incorrect verification code.' });
+  }
+
+  sec.otpState = null;
+  await writeSecurityConfig(sec);
+  clearRateLimit(ip);
+
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
+  res.json({ ok: true, authenticated: true });
+}));
+
+app.post('/api/auth/google', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    return res.status(400).json({ error: 'Google Sign-In is not configured (GOOGLE_CLIENT_ID missing).' });
+  }
+
+  const credential = typeof req.body?.credential === 'string' ? req.body.credential.trim() : '';
+  if (!credential) {
+    return res.status(400).json({ error: 'Google credential token missing.' });
+  }
+
+  const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+  if (!verifyRes.ok) {
+    return res.status(401).json({ error: 'Invalid Google sign-in token.' });
+  }
+  const info = await verifyRes.json();
+  const sec = await readSecurityConfig();
+
+  if (info.aud !== clientId || info.email_verified !== 'true' || String(info.email || '').toLowerCase() !== sec.adminEmail) {
+    return res.status(403).json({ error: `Access denied. Only ${sec.adminEmail} is authorized.` });
+  }
+
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
+  res.json({ ok: true, authenticated: true });
+}));
+
+app.post('/api/auth/forgot', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const rate = checkRateLimit(ip);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: `Too many requests. Try again in ${rate.retryAfter}s.` });
+  }
+
+  const sec = await readSecurityConfig();
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (email !== sec.adminEmail) {
+    recordFailedAttempt(ip);
+    return res.status(403).json({ error: `Only authorized Gmail (${sec.adminEmail}) can reset password.` });
+  }
+
+  if (!isGmailSmtpConfigured()) {
+    return res.json({
+      ok: true,
+      smtpConfigured: false,
+      hasRecoveryKey: Boolean(sec.recoveryKeyHash),
+      message: 'Gmail SMTP is not configured on this server. Enter your Recovery Key below to reset password (or configure GMAIL_APP_PASSWORD in Vercel Env for Gmail inbox OTP).'
+    });
+  }
+
+  const code = String(crypto.randomInt(100000, 999999));
+  sec.otpState = {
+    codeHash: hashSecret(code),
+    expiresAt: Date.now() + 10 * 60 * 1000,
+    purpose: 'reset',
+    attempts: 0
+  };
+  await writeSecurityConfig(sec);
+  await sendGmailOtp(sec.adminEmail, code, 'Password Reset');
+
+  res.json({
+    ok: true,
+    smtpConfigured: true,
+    message: `6-digit reset OTP sent to ${sec.adminEmail}. Check your Gmail inbox.`
+  });
+}));
+
+app.post('/api/auth/reset-password', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const rate = checkRateLimit(ip);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: `Too many attempts. Try again in ${rate.retryAfter}s.` });
+  }
+
+  const sec = await readSecurityConfig();
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const codeOrKey = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+
+  if (email !== sec.adminEmail) {
+    recordFailedAttempt(ip);
+    return res.status(403).json({ error: 'Unauthorized Gmail address.' });
+  }
+  if (newPassword.length < 6 || newPassword.length > 64) {
+    return res.status(400).json({ error: 'New password must be 6 to 64 characters.' });
+  }
+
+  const otpValid = Boolean(
+    sec.otpState &&
+    sec.otpState.purpose === 'reset' &&
+    Date.now() <= sec.otpState.expiresAt &&
+    sec.otpState.attempts < 5 &&
+    verifySecret(codeOrKey, sec.otpState.codeHash)
+  );
+  const recoveryValid = Boolean(sec.recoveryKeyHash && verifySecret(codeOrKey, sec.recoveryKeyHash));
+
+  if (!otpValid && !recoveryValid) {
+    if (sec.otpState && sec.otpState.purpose === 'reset') {
+      sec.otpState.attempts += 1;
+      await writeSecurityConfig(sec);
+    }
+    recordFailedAttempt(ip);
+    return res.status(401).json({ error: 'Invalid OTP or Recovery Key.' });
+  }
+
+  sec.passwordHash = hashSecret(newPassword);
+  sec.otpState = null;
+  await writeSecurityConfig(sec);
+  clearRateLimit(ip);
+
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
+  res.json({ ok: true, authenticated: true, message: 'Password reset successful!' });
+}));
+
+app.post('/api/auth/rotate-recovery', requireStudioAuth, asyncHandler(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const sec = await readSecurityConfig();
+  const recoveryKey = `TV-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  sec.recoveryKeyHash = hashSecret(recoveryKey);
+  await writeSecurityConfig(sec);
+  res.json({ ok: true, recoveryKey });
 }));
 
 app.post('/api/auth/logout', (req, res) => {
@@ -536,16 +839,14 @@ app.patch('/api/security', requireStudioAuth, asyncHandler(async (req, res) => {
   if (typeof body.privacyLocked === 'boolean') {
     sec.privacyLocked = body.privacyLocked;
   }
-  if (body.disablePin === true) {
-    const currentPin = typeof body.currentPin === 'string' ? body.currentPin.trim() : '';
-    if (sec.pinHash && !verifyPin(currentPin, sec.pinHash)) {
-      return res.status(401).json({ error: 'Enter current PIN to disable lock.' });
+  if (typeof body.requireEmailOtp === 'boolean') {
+    if (body.requireEmailOtp && !isGmailSmtpConfigured()) {
+      return res.status(400).json({ error: 'Add GMAIL_APP_PASSWORD in Vercel Environment Variables first to enable Gmail OTP.' });
     }
-    sec.pinHash = null;
+    sec.requireEmailOtp = body.requireEmailOtp;
   }
   await writeSecurityConfig(sec);
 
-  // Per-TV privacy lock support
   if (typeof body.tvPrivacyLocked === 'boolean' && body.tvId) {
     const tvId = resolveTvId(body.tvId);
     const state = await readState();
@@ -558,9 +859,9 @@ app.patch('/api/security', requireStudioAuth, asyncHandler(async (req, res) => {
 
   broadcastEvent('security', { protectTv: sec.protectTv, privacyLocked: sec.privacyLocked });
   res.json({
-    pinEnabled: Boolean(sec.pinHash),
     protectTv: sec.protectTv,
-    privacyLocked: sec.privacyLocked
+    privacyLocked: sec.privacyLocked,
+    requireEmailOtp: sec.requireEmailOtp
   });
 }));
 
@@ -595,6 +896,7 @@ app.post('/api/tvs', requireStudioAuth, asyncHandler(async (req, res) => {
   res.status(201).json({
     tv: saved.tvs[tvId],
     tvsSummary: buildTvsSummary(saved),
+    library: buildLibraryWithAssignments(saved),
     version: saved.version
   });
 }));
@@ -618,7 +920,166 @@ app.patch('/api/tvs/:tvId', requireStudioAuth, asyncHandler(async (req, res) => 
   res.json({
     tv: saved.tvs[tvId],
     tvsSummary: buildTvsSummary(saved),
+    library: buildLibraryWithAssignments(saved),
     version: saved.version
+  });
+}));
+
+// ========================
+// CENTRAL MEDIA LIBRARY & FAST ASSIGNMENT APIs
+// ========================
+app.post('/api/library/assign', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { libraryIds, tvIds, mode = 'add', showNow = false, activeTvId: rawActiveTvId } = req.body || {};
+  if (!Array.isArray(libraryIds) || libraryIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one photo/GIF from Media Library.' });
+  }
+  if (!Array.isArray(tvIds) || tvIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one target TV.' });
+  }
+
+  const state = await readState();
+  const libMap = new Map(state.library.map((l) => [l.id, l]));
+  const selectedLibItems = libraryIds.map((id) => libMap.get(id)).filter(Boolean);
+  if (selectedLibItems.length === 0) {
+    return res.status(404).json({ error: 'Selected media items not found.' });
+  }
+
+  const validTvIds = [...new Set(tvIds.map(resolveTvId))].filter((id) => Boolean(state.tvs[id]));
+  if (validTvIds.length === 0) {
+    return res.status(400).json({ error: 'No valid target TVs found.' });
+  }
+
+  for (const tid of validTvIds) {
+    const tv = state.tvs[tid];
+    if (mode === 'replace') {
+      tv.slides = selectedLibItems.map((item) => ({
+        id: crypto.randomUUID(),
+        libraryId: item.id,
+        type: item.type,
+        url: item.url,
+        originalName: item.originalName,
+        text: item.text || '',
+        textStyle: sanitizeTextStyle(item.textStyle || {}),
+        duration: item.duration || null,
+        active: true,
+        createdAt: new Date().toISOString()
+      }));
+    } else if (mode === 'remove') {
+      const removeSet = new Set(selectedLibItems.map((i) => i.id));
+      tv.slides = tv.slides.filter((s) => !removeSet.has(s.libraryId));
+    } else {
+      // mode === 'add' (avoid duplicate libraryId on same TV)
+      const existingLibIds = new Set(tv.slides.map((s) => s.libraryId));
+      const newSlides = [];
+      for (const item of selectedLibItems) {
+        if (existingLibIds.has(item.id)) continue;
+        newSlides.push({
+          id: crypto.randomUUID(),
+          libraryId: item.id,
+          type: item.type,
+          url: item.url,
+          originalName: item.originalName,
+          text: item.text || '',
+          textStyle: sanitizeTextStyle(item.textStyle || {}),
+          duration: item.duration || null,
+          active: true,
+          createdAt: new Date().toISOString()
+        });
+      }
+      tv.slides.push(...newSlides);
+      if (showNow && newSlides.length > 0) {
+        tv.lastCommand = { id: crypto.randomUUID(), action: 'jump', slideId: newSlides[0].id, at: new Date().toISOString() };
+        broadcastEvent('control', { tvId: tid, action: 'jump', slideId: newSlides[0].id });
+      }
+    }
+  }
+
+  const saved = await writeState(state);
+  const activeTvId = resolveTvId(rawActiveTvId || validTvIds[0]);
+  broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+
+  res.json({
+    ok: true,
+    version: saved.version,
+    tv: saved.tvs[activeTvId],
+    tvsSummary: buildTvsSummary(saved),
+    library: buildLibraryWithAssignments(saved)
+  });
+}));
+
+app.post('/api/library/toggle-tv', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { libraryId, tvId: rawTvId, assigned, activeTvId: rawActiveTvId } = req.body || {};
+  const tvId = resolveTvId(rawTvId);
+
+  const state = await readState();
+  const item = state.library.find((l) => l.id === libraryId);
+  const tv = state.tvs[tvId];
+  if (!item || !tv) {
+    return res.status(404).json({ error: 'Media item or TV not found.' });
+  }
+
+  if (assigned) {
+    const already = tv.slides.some((s) => s.libraryId === item.id);
+    if (!already) {
+      tv.slides.push({
+        id: crypto.randomUUID(),
+        libraryId: item.id,
+        type: item.type,
+        url: item.url,
+        originalName: item.originalName,
+        text: item.text || '',
+        textStyle: sanitizeTextStyle(item.textStyle || {}),
+        duration: item.duration || null,
+        active: true,
+        createdAt: new Date().toISOString()
+      });
+    }
+  } else {
+    tv.slides = tv.slides.filter((s) => s.libraryId !== item.id);
+  }
+
+  const saved = await writeState(state);
+  const activeTvId = resolveTvId(rawActiveTvId || tvId);
+  broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+
+  res.json({
+    ok: true,
+    version: saved.version,
+    tv: saved.tvs[activeTvId],
+    tvsSummary: buildTvsSummary(saved),
+    library: buildLibraryWithAssignments(saved)
+  });
+}));
+
+app.delete('/api/library/:libraryId', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { libraryId } = req.params;
+  const activeTvId = resolveTvId(req.query.tvId || 'tv-1');
+  const state = await readState();
+  const idx = state.library.findIndex((l) => l.id === libraryId);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Media item not found.' });
+  }
+
+  const [removed] = state.library.splice(idx, 1);
+  for (const tv of Object.values(state.tvs)) {
+    tv.slides = tv.slides.filter((s) => s.libraryId !== libraryId);
+  }
+
+  const saved = await writeState(state);
+  if (removed.url && removed.url.startsWith('/uploads/') && !isMediaReferencedAnywhere(saved, removed.url)) {
+    await storageAdapter.deleteMedia(path.basename(removed.url));
+  }
+
+  broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+  res.json({
+    removedId: libraryId,
+    version: saved.version,
+    tv: saved.tvs[activeTvId],
+    tvsSummary: buildTvsSummary(saved),
+    library: buildLibraryWithAssignments(saved)
   });
 }));
 
@@ -673,6 +1134,7 @@ app.get('/api/state', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
     protectTv: sec.protectTv,
     storageMode: storageAdapter.getStorageMode(),
     tvsSummary: authed ? buildTvsSummary(state) : undefined,
+    library: authed ? buildLibraryWithAssignments(state) : undefined,
     networkUrls: authed ? getNetworkUrls() : []
   });
 }));
@@ -700,7 +1162,8 @@ app.get('/api/sync', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
     globalPrivacyLocked: sec.privacyLocked,
     protectTv: sec.protectTv,
     tv: stateChanged ? tv : undefined,
-    tvsSummary: authed && stateChanged ? buildTvsSummary(state) : undefined
+    tvsSummary: authed && stateChanged ? buildTvsSummary(state) : undefined,
+    library: authed && stateChanged ? buildLibraryWithAssignments(state) : undefined
   });
 }));
 
@@ -721,8 +1184,8 @@ const upload = multer({
   }
 });
 
-function parseTargetTvIds(rawTvIds, fallbackTvId, state) {
-  let ids = [];
+function parseTargetTvIds(rawTvIds, fallbackTvId, state, allowEmpty = false) {
+  let ids = null;
   if (Array.isArray(rawTvIds)) {
     ids = rawTvIds.map(resolveTvId);
   } else if (typeof rawTvIds === 'string' && rawTvIds.trim()) {
@@ -733,8 +1196,8 @@ function parseTargetTvIds(rawTvIds, fallbackTvId, state) {
       ids = rawTvIds.split(',').map(resolveTvId);
     }
   }
-  if (ids.length === 0) {
-    ids = [resolveTvId(fallbackTvId)];
+  if (ids === null) {
+    ids = allowEmpty ? [] : [resolveTvId(fallbackTvId)];
   }
   return [...new Set(ids)].filter((id) => Boolean(state.tvs[id]));
 }
@@ -769,38 +1232,44 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
   const showNow = req.body.showNow === 'true' || req.body.showNow === true;
 
   const state = await readState();
-  const targetTvIds = parseTargetTvIds(req.body.tvIds, req.body.tvId, state);
-  if (targetTvIds.length === 0) {
-    return res.status(400).json({ error: 'Select at least one valid TV.' });
-  }
+  const targetTvIds = parseTargetTvIds(req.body.tvIds, req.body.tvId, state, true);
 
-  const savedFiles = [];
+  const createdLibraryItems = [];
   for (const file of files) {
     const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
     const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.jpg';
     const uniqueName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`;
     await storageAdapter.saveMedia(uniqueName, file.buffer, file.mimetype);
-    savedFiles.push({
-      url: `/uploads/${uniqueName}`,
-      type: detectMediaType(uniqueName, file.mimetype),
-      originalName: path.basename(file.originalname || uniqueName)
-    });
-  }
 
-  const activeTvId = resolveTvId(req.body.tvId || targetTvIds[0]);
-  let createdForActive = [];
-
-  for (const tid of targetTvIds) {
-    const createdForTv = savedFiles.map((f) => ({
+    const libItem = {
       id: crypto.randomUUID(),
-      type: f.type,
-      url: f.url,
-      originalName: f.originalName,
+      type: detectMediaType(uniqueName, file.mimetype),
+      url: `/uploads/${uniqueName}`,
+      originalName: path.basename(file.originalname || uniqueName),
       text,
       textStyle: sanitizeTextStyle(parsedStyle),
       duration,
-      active: true,
       createdAt: new Date().toISOString()
+    };
+    state.library.push(libItem);
+    createdLibraryItems.push(libItem);
+  }
+
+  const activeTvId = resolveTvId(req.body.tvId || targetTvIds[0] || 'tv-1');
+  let createdForActive = [];
+
+  for (const tid of targetTvIds) {
+    const createdForTv = createdLibraryItems.map((item) => ({
+      id: crypto.randomUUID(),
+      libraryId: item.id,
+      type: item.type,
+      url: item.url,
+      originalName: item.originalName,
+      text: item.text,
+      textStyle: sanitizeTextStyle(item.textStyle),
+      duration: item.duration,
+      active: true,
+      createdAt: item.createdAt
     }));
 
     state.tvs[tid].slides.push(...createdForTv);
@@ -823,10 +1292,12 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
 
   res.status(201).json({
     slides: createdForActive,
+    libraryItems: createdLibraryItems,
     targetTvIds,
     version: savedState.version,
     tv: savedState.tvs[activeTvId],
-    tvsSummary: buildTvsSummary(savedState)
+    tvsSummary: buildTvsSummary(savedState),
+    library: buildLibraryWithAssignments(savedState)
   });
 }));
 
@@ -853,25 +1324,35 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
   const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 120 ? durationVal : null;
 
   const state = await readState();
-  const targetTvIds = parseTargetTvIds(tvIds, tvId, state);
-  if (targetTvIds.length === 0) {
-    return res.status(400).json({ error: 'Select at least one valid TV.' });
-  }
+  const targetTvIds = parseTargetTvIds(tvIds, tvId, state, true);
 
-  const activeTvId = resolveTvId(tvId || targetTvIds[0]);
+  const libItem = {
+    id: crypto.randomUUID(),
+    type: isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)),
+    url: isTextSlide ? null : cleanUrl,
+    originalName: isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL',
+    text: cleanText,
+    textStyle: sanitizeTextStyle(textStyle || (isTextSlide ? { position: 'center', size: 'large' } : {})),
+    duration: validDuration,
+    createdAt: new Date().toISOString()
+  };
+  state.library.push(libItem);
+
+  const activeTvId = resolveTvId(tvId || targetTvIds[0] || 'tv-1');
   let createdSlide = null;
 
   for (const tid of targetTvIds) {
     const slide = {
       id: crypto.randomUUID(),
-      type: isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)),
-      url: isTextSlide ? null : cleanUrl,
-      originalName: isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL',
-      text: cleanText,
-      textStyle: sanitizeTextStyle(textStyle || (isTextSlide ? { position: 'center', size: 'large' } : {})),
-      duration: validDuration,
+      libraryId: libItem.id,
+      type: libItem.type,
+      url: libItem.url,
+      originalName: libItem.originalName,
+      text: libItem.text,
+      textStyle: sanitizeTextStyle(libItem.textStyle),
+      duration: libItem.duration,
       active: true,
-      createdAt: new Date().toISOString()
+      createdAt: libItem.createdAt
     };
 
     state.tvs[tid].slides.push(slide);
@@ -894,10 +1375,12 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
 
   res.status(201).json({
     slide: createdSlide,
+    libraryItem: libItem,
     targetTvIds,
     version: savedState.version,
     tv: savedState.tvs[activeTvId],
-    tvsSummary: buildTvsSummary(savedState)
+    tvsSummary: buildTvsSummary(savedState),
+    library: buildLibraryWithAssignments(savedState)
   });
 }));
 
@@ -941,7 +1424,8 @@ app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =>
     slide: current,
     version: savedState.version,
     tv: savedState.tvs[tvId],
-    tvsSummary: buildTvsSummary(savedState)
+    tvsSummary: buildTvsSummary(savedState),
+    library: buildLibraryWithAssignments(savedState)
   });
 }));
 
@@ -1001,10 +1485,8 @@ app.delete('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =
   const [removed] = tv.slides.splice(idx, 1);
   const savedState = await writeState(state);
 
-  if (removed.url && removed.url.startsWith('/uploads/')) {
-    if (!isMediaReferencedAnywhere(savedState, removed.url)) {
-      await storageAdapter.deleteMedia(path.basename(removed.url));
-    }
+  if (removed.url && removed.url.startsWith('/uploads/') && !isMediaReferencedAnywhere(savedState, removed.url)) {
+    await storageAdapter.deleteMedia(path.basename(removed.url));
   }
 
   broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
@@ -1012,7 +1494,8 @@ app.delete('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =
     removedId: id,
     version: savedState.version,
     tv: savedState.tvs[tvId],
-    tvsSummary: buildTvsSummary(savedState)
+    tvsSummary: buildTvsSummary(savedState),
+    library: buildLibraryWithAssignments(savedState)
   });
 }));
 
@@ -1091,7 +1574,8 @@ app.get('/api/backup', requireStudioAuth, asyncHandler(async (_req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.json({
     exportedAt: new Date().toISOString(),
-    version: 2,
+    version: 3,
+    library: state.library,
     tvs: state.tvs
   });
 }));
@@ -1124,6 +1608,7 @@ app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
 
       tvObj.slides.push({
         id,
+        libraryId: s.libraryId || null,
         type: ['image', 'gif', 'text'].includes(s.type) ? s.type : 'image',
         url: validUrl,
         originalName: typeof s.originalName === 'string' ? s.originalName : 'Restored Slide',
@@ -1157,7 +1642,13 @@ app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
 
   const savedState = await writeState(current);
   broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
-  res.json({ ok: true, added, version: savedState.version, tvsSummary: buildTvsSummary(savedState) });
+  res.json({
+    ok: true,
+    added,
+    version: savedState.version,
+    tvsSummary: buildTvsSummary(savedState),
+    library: buildLibraryWithAssignments(savedState)
+  });
 }));
 
 app.use((err, _req, res, _next) => {
