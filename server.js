@@ -246,7 +246,21 @@ function verifySecret(secret, storedHash) {
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
 
+function getStableSessionSecret() {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  if (process.env.ADMIN_INITIAL_PASSWORD) {
+    return crypto
+      .createHmac('sha256', 'tv-slideshow-session-v1')
+      .update(`${ADMIN_EMAIL}|${process.env.ADMIN_INITIAL_PASSWORD}|${process.env.ADMIN_RECOVERY_KEY || ''}`)
+      .digest('hex');
+  }
+  return null;
+}
+
 async function readSecurityConfig() {
+  const stableSecret = getStableSessionSecret();
   try {
     const existing = await storageAdapter.readJson('security.json');
     if (existing && typeof existing.sessionSecret === 'string' && existing.sessionSecret.length >= 32) {
@@ -270,7 +284,7 @@ async function readSecurityConfig() {
         recoveryKeyHash,
         requireEmailOtp: existing.requireEmailOtp === true,
         otpState: existing.otpState || null,
-        sessionSecret: existing.sessionSecret,
+        sessionSecret: stableSecret || existing.sessionSecret,
         protectTv: existing.protectTv === true,
         privacyLocked: existing.privacyLocked === true,
         updatedAt: typeof existing.updatedAt === 'string' ? existing.updatedAt : 'init'
@@ -290,7 +304,7 @@ async function readSecurityConfig() {
     recoveryKeyHash: process.env.ADMIN_RECOVERY_KEY ? hashSecret(process.env.ADMIN_RECOVERY_KEY.trim()) : null,
     requireEmailOtp: false,
     otpState: null,
-    sessionSecret: crypto.randomBytes(32).toString('hex'),
+    sessionSecret: stableSecret || crypto.randomBytes(32).toString('hex'),
     protectTv: false,
     privacyLocked: false,
     updatedAt: new Date().toISOString()

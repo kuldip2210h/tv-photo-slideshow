@@ -29,6 +29,15 @@
     </div>
   </header>
 
+  <!-- Storage Alert Banner (only shown if cloud DB is not connected yet) -->
+  <section class="tv-fleet-section" id="storageAlertSection" hidden>
+    <div style="padding:14px 18px; border-radius:14px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.45); color:#fde68a; font-size:0.88rem;">
+      <strong>⚠️ Cloud Database Not Connected Yet (Temporary Memory Mode):</strong>
+      Vercel serverless servers wipe temporary memory on restart — isiliye photos disappear ho rahi hain!
+      Permanent save ke liye Vercel Dashboard → <strong>tv-photo-slideshow</strong> → <strong>Storage</strong> → free <strong>Neon Postgres</strong> connect karein (<code>DATABASE_URL</code> auto-set ho jayega).
+    </div>
+  </section>
+
   <!-- 10-TV Switcher & Fleet Links -->
   <section class="tv-fleet-section">
     <div class="tv-fleet-card">

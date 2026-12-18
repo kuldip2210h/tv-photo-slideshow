@@ -129,6 +129,7 @@ const rotateRecoveryBtn = document.getElementById('rotateRecoveryBtn');
 const recoveryKeyBanner = document.getElementById('recoveryKeyBanner');
 const restoreBackupBtn = document.getElementById('restoreBackupBtn');
 const restoreFileInput = document.getElementById('restoreFileInput');
+const storageAlertSection = document.getElementById('storageAlertSection');
 
 // Login Overlay DOM
 const studioLockOverlay = document.getElementById('studioLockOverlay');
@@ -971,6 +972,10 @@ function applyServerPayload(payload) {
   if (Array.isArray(payload.library)) state.library = payload.library;
   if (payload.tv) state.tv = payload.tv;
 
+  if (storageAlertSection) {
+    storageAlertSection.hidden = state.storageMode !== 'ephemeral-tmp';
+  }
+
   syncSettingsInputs(state.tv.settings || {});
   renderTvFleet();
   renderLibrary();
@@ -1070,11 +1075,19 @@ async function onAuthSuccess() {
 }
 
 async function initStudio() {
-  const { data } = await safeFetchJson('/api/auth/status');
-  securityState = data;
-  updateSecurityUI();
-  if (securityState.authenticated) {
-    await onAuthSuccess();
+  try {
+    const { res, data } = await safeFetchJson('/api/auth/status');
+    if (!res.ok) {
+      showToast(data.error || 'Could not reach server.');
+      return;
+    }
+    securityState = data;
+    updateSecurityUI();
+    if (securityState.authenticated) {
+      await onAuthSuccess();
+    }
+  } catch {
+    showToast('Network error connecting to server.');
   }
 }
 
