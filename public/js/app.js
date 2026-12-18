@@ -715,6 +715,10 @@ async function loadInitialState() {
 }
 
 function connectSSE() {
+  if (securityState.syncMode === 'poll') {
+    connectionText.textContent = 'Live Cloud Sync Active';
+    return;
+  }
   if (studioEventSource) studioEventSource.close();
   const es = new EventSource(`/api/events?tvId=${encodeURIComponent(state.currentTvId)}`);
   studioEventSource = es;

@@ -460,7 +460,8 @@ app.get('/api/auth/status', asyncHandler(async (req, res) => {
     pinEnabled: Boolean(sec.pinHash),
     authenticated: await isAuthenticated(req),
     protectTv: sec.protectTv,
-    privacyLocked: sec.privacyLocked
+    privacyLocked: sec.privacyLocked,
+    syncMode: process.env.VERCEL ? 'poll' : 'sse'
   });
 }));
 
@@ -625,6 +626,10 @@ app.patch('/api/tvs/:tvId', requireStudioAuth, asyncHandler(async (req, res) => 
 // LIVE SYNC & STATE APIs
 // ========================
 app.get('/api/events', requireTvOrStudioAuth, (req, res) => {
+  if (process.env.VERCEL) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(204).end();
+  }
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',

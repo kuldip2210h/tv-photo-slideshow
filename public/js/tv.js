@@ -348,6 +348,7 @@ function startTvSyncLoop() {
 }
 
 function connectSSE() {
+  if (tvSyncMode === 'poll') return;
   if (tvEventSource) tvEventSource.close();
   const es = new EventSource(`/api/events?tvId=${encodeURIComponent(currentTvId)}`);
   tvEventSource = es;
@@ -403,9 +404,12 @@ async function unlockTv() {
   startTvSyncLoop();
 }
 
+let tvSyncMode = 'sse';
+
 async function initTv() {
   const authRes = await fetch('/api/auth/status');
   const auth = await authRes.json();
+  tvSyncMode = auth.syncMode || 'sse';
   updatePrivacyCurtain(auth.privacyLocked);
   if (auth.pinEnabled && auth.protectTv && !auth.authenticated) {
     tvLockOverlay.classList.add('open');
