@@ -1,0 +1,18 @@
+{
+  "name": "tv-photo-slideshow",
+  "version": "1.0.0",
+  "description": "Upload JPG/PNG/GIF photos, add custom text overlays or text slides, and play a continuous live-synced TV slideshow.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.0",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1"
+  }
+}

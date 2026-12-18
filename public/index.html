@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TV Slideshow Studio — Upload Photos, GIFs & Text</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">📺</div>
+      <div>
+        <h1>TV Slideshow Studio</h1>
+        <p>Upload JPGs, send GIFs, add text &amp; stream continuously to TV</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="status-pill" id="connectionPill">
+        <span class="status-dot"></span>
+        <span id="connectionText">Live Sync Ready</span>
+      </span>
+      <button class="btn btn-sm" id="privacyLockBtn" title="Hide TV photos instantly">🔒 Privacy Lock: OFF</button>
+      <button class="btn btn-sm" id="logoutBtn" hidden>🚪 Lock Studio</button>
+      <a class="btn btn-accent" href="/tv" target="_blank" rel="noopener">
+        ▶ Open TV Slideshow
+      </a>
+    </div>
+  </header>
+
+  <main class="studio-layout">
+    <!-- Left Column: Upload / Send Media & Text Editor -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Send to Slideshow</h2>
+          <p class="card-subtitle">Upload photos/GIFs, send URLs, or write custom text</p>
+        </div>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="upload">📤 Upload JPG / GIF</button>
+        <button class="tab-btn" data-tab="url">🎞️ GIF / Photo URL</button>
+        <button class="tab-btn" data-tab="text">✍️ Text Slide</button>
+      </div>
+
+      <!-- Tab 1: File Upload -->
+      <div class="tab-panel active" id="tab-upload">
+        <div class="dropzone" id="dropzone">
+          <div class="dropzone-icon">🖼️</div>
+          <strong>Drop JPG, PNG, GIF, or WebP files here</strong>
+          <span>or click to choose single/multiple files (up to 50MB each)</span>
+          <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.gif,.webp,.bmp,.avif,image/*" multiple hidden />
+        </div>
+        <div class="selected-files" id="selectedFiles"></div>
+      </div>
+
+      <!-- Tab 2: GIF / Image URL -->
+      <div class="tab-panel" id="tab-url">
+        <div class="form-group">
+          <label class="form-label" for="mediaUrlInput">GIF or JPG/PNG Image URL</label>
+          <input
+            type="url"
+            class="input"
+            id="mediaUrlInput"
+            placeholder="https://example.com/animation.gif or photo.jpg"
+          />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mediaTypeSelect">Media Type</label>
+          <select class="select" id="mediaTypeSelect">
+            <option value="auto">Auto-detect (GIF / JPG / PNG)</option>
+            <option value="gif">Animated GIF</option>
+            <option value="image">JPG / Static Photo</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Tab 3: Pure Text Slide Background -->
+      <div class="tab-panel" id="tab-text">
+        <div class="form-group">
+          <label class="form-label">Slide Background Theme</label>
+          <div class="gradient-presets" id="gradientPresets"></div>
+        </div>
+      </div>
+
+      <!-- Shared Text Overlay & Style Controls -->
+      <div class="form-group">
+        <label class="form-label" for="slideTextInput">
+          Text on Photo / GIF / Slide (Optional for photos, required for Text Slide)
+        </label>
+        <textarea
+          class="textarea"
+          id="slideTextInput"
+          placeholder="Write a caption, greeting, or announcement to show on screen..."
+        ></textarea>
+      </div>
+
+      <div class="form-row-3 form-group">
+        <div>
+          <label class="form-label" for="textPosition">Text Position</label>
+          <select class="select" id="textPosition">
+            <option value="bottom">Bottom</option>
+            <option value="center">Center</option>
+            <option value="top">Top</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="textSize">Text Size</label>
+          <select class="select" id="textSize">
+            <option value="small">Small</option>
+            <option value="medium" selected>Medium</option>
+            <option value="large">Large</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="textBackdrop">Text Box Style</label>
+          <select class="select" id="textBackdrop">
+            <option value="glass">Glass Blur</option>
+            <option value="solid">Dark Card</option>
+            <option value="gradient">Color Banner</option>
+            <option value="none">Shadow Only</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row form-group">
+        <div>
+          <label class="form-label" for="textColor">Text Color</label>
+          <input type="color" class="input" id="textColor" value="#ffffff" style="height: 42px; padding: 4px;" />
+        </div>
+        <div>
+          <label class="form-label" for="slideDuration">Custom Slide Duration (sec)</label>
+          <input type="number" class="input" id="slideDuration" min="2" max="120" placeholder="Default (uses TV setting)" />
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="showNowCheckbox" checked />
+        <span>Show immediately on TV right after sending</span>
+      </label>
+
+      <!-- Live Preview -->
+      <div class="preview-frame" id="livePreview"></div>
+
+      <div style="margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap;">
+        <button class="btn btn-primary" id="submitSlideBtn" style="flex: 1;">
+          🚀 Add &amp; Send to Slideshow
+        </button>
+        <button class="btn" id="clearComposerBtn" type="button">Clear</button>
+      </div>
+    </section>
+
+    <!-- Right Column: TV Remote, Playlist & Slideshow Settings -->
+    <div class="stack">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">TV Slideshow Controls &amp; Playlist</h2>
+            <p class="card-subtitle" id="slideCountLabel">0 slides in loop</p>
+          </div>
+          <a class="btn btn-sm btn-accent" href="/tv" target="_blank" rel="noopener">Launch TV ↗</a>
+        </div>
+
+        <div class="remote-bar">
+          <button class="btn btn-sm" data-tv-action="prev">⏮ Prev</button>
+          <button class="btn btn-sm" data-tv-action="play">▶ Play</button>
+          <button class="btn btn-sm" data-tv-action="pause">⏸ Pause</button>
+          <button class="btn btn-sm" data-tv-action="next">⏭ Next</button>
+          <button class="btn btn-sm" data-tv-action="reload">🔄 Sync TV</button>
+        </div>
+
+        <div class="playlist" id="playlistContainer"></div>
+
+        <div class="network-box" id="networkBox">
+          <strong>Open from Phone / Smart TV on same Wi-Fi:</strong>
+          <div id="networkLinks">Loading URLs...</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Continuous Slideshow Settings</h2>
+            <p class="card-subtitle">Controls how the TV screen loops continuously</p>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <label class="form-label" for="settingDuration">Slide Duration (seconds)</label>
+            <input type="number" class="input" id="settingDuration" min="2" max="120" value="6" />
+          </div>
+          <div>
+            <label class="form-label" for="settingTransition">Transition Effect</label>
+            <select class="select" id="settingTransition">
+              <option value="fade">Smooth Fade</option>
+              <option value="slide">Slide</option>
+              <option value="zoom">Zoom + Ken Burns</option>
+              <option value="none">Instant Cut</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row form-group">
+          <div>
+            <label class="form-label" for="settingFit">Photo / GIF Fit Mode</label>
+            <select class="select" id="settingFit">
+              <option value="contain">Fit Full Photo (with Blur BG)</option>
+              <option value="cover">Fill Entire Screen (Crop)</option>
+            </select>
+          </div>
+          <div style="display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;">
+            <label class="checkbox-row" style="margin-top: 0;">
+              <input type="checkbox" id="settingLoop" checked />
+              <span>Continuous Infinite Loop</span>
+            </label>
+            <label class="checkbox-row" style="margin-top: 0;">
+              <input type="checkbox" id="settingClock" checked />
+              <span>Show Clock on TV</span>
+            </label>
+            <label class="checkbox-row" style="margin-top: 0;">
+              <input type="checkbox" id="settingProgress" checked />
+              <span>Show Bottom Progress Bar</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="margin-top: 14px;">
+          <button class="btn btn-primary" id="saveSettingsBtn">💾 Save Slideshow Settings</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Security, Privacy &amp; Data Backup</h2>
+            <p class="card-subtitle">PIN lock, private local storage &amp; zero data loss protection</p>
+          </div>
+          <span class="badge" id="pinStatusBadge">No PIN</span>
+        </div>
+
+        <div class="form-row">
+          <div>
+            <label class="form-label" for="newPinInput">Set / Change Security PIN (4+ chars)</label>
+            <input type="password" class="input" id="newPinInput" placeholder="Enter new PIN (e.g. 1234)" autocomplete="new-password" />
+          </div>
+          <div style="display:flex; align-items:flex-end;">
+            <button class="btn btn-primary" id="savePinBtn" style="width:100%;">🔐 Enable / Update PIN</button>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="protectTvCheckbox" checked />
+          <span>Require PIN on TV Display &amp; Photo files too (Maximum Privacy)</span>
+        </label>
+
+        <div id="disablePinRow" style="margin-top: 12px; display: none; gap: 8px; flex-wrap: wrap;">
+          <input type="password" class="input" id="currentPinForDisable" placeholder="Current PIN to remove lock" style="flex:1; min-width:160px;" />
+          <button class="btn btn-danger btn-sm" id="disablePinBtn" type="button">Remove PIN</button>
+        </div>
+
+        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+          <a class="btn btn-sm" href="/api/backup" id="downloadBackupBtn">⬇️ Download Backup</a>
+          <button class="btn btn-sm" id="restoreBackupBtn" type="button">⬆️ Restore Backup</button>
+          <input type="file" id="restoreFileInput" accept=".json,application/json" hidden />
+          <span style="font-size: 0.78rem; color: var(--muted);">Auto-backup &amp; atomic save active</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Studio PIN Unlock Overlay -->
+  <div class="lock-overlay" id="studioLockOverlay">
+    <div class="lock-card">
+      <div class="lock-icon">🔐</div>
+      <h2>Studio Locked</h2>
+      <p>Enter your Security PIN to upload, edit, or view private photos.</p>
+      <input type="password" class="input" id="unlockPinInput" placeholder="Enter PIN" autocomplete="current-password" />
+      <button class="btn btn-primary" id="unlockPinBtn" style="width:100%; margin-top:12px;">Unlock Studio</button>
+      <div class="lock-error" id="unlockError"></div>
+    </div>
+  </div>
+
+  <!-- Edit Existing Slide Text Modal -->
+  <div class="modal-backdrop" id="editModal">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Edit Slide Text &amp; Style</h3>
+        <button class="btn btn-sm" id="closeEditModal">✕</button>
+      </div>
+      <input type="hidden" id="editSlideId" />
+      <div class="form-group">
+        <label class="form-label" for="editText">Text</label>
+        <textarea class="textarea" id="editText"></textarea>
+      </div>
+      <div class="form-row-3 form-group">
+        <div>
+          <label class="form-label" for="editPosition">Position</label>
+          <select class="select" id="editPosition">
+            <option value="bottom">Bottom</option>
+            <option value="center">Center</option>
+            <option value="top">Top</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="editSize">Size</label>
+          <select class="select" id="editSize">
+            <option value="small">Small</option>
+            <option value="medium">Medium</option>
+            <option value="large">Large</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label" for="editBackdrop">Style</label>
+          <select class="select" id="editBackdrop">
+            <option value="glass">Glass Blur</option>
+            <option value="solid">Dark Card</option>
+            <option value="gradient">Color Banner</option>
+            <option value="none">Shadow Only</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row form-group">
+        <div>
+          <label class="form-label" for="editColor">Text Color</label>
+          <input type="color" class="input" id="editColor" style="height: 42px; padding: 4px;" />
+        </div>
+        <div>
+          <label class="form-label" for="editDuration">Duration (sec)</label>
+          <input type="number" class="input" id="editDuration" min="2" max="120" placeholder="Default" />
+        </div>
+      </div>
+      <div style="margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px;">
+        <button class="btn" id="cancelEditBtn">Cancel</button>
+        <button class="btn btn-primary" id="saveEditBtn">Save Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/js/app.js"></script>
+</body>
+</html>

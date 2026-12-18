@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TV Slideshow Display</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="tv-body">
+  <main class="tv-stage transition-fade" id="tvStage"></main>
+
+  <div class="tv-clock" id="tvClock" hidden>
+    <div class="tv-clock-time" id="clockTime">00:00</div>
+    <div class="tv-clock-date" id="clockDate">---</div>
+  </div>
+
+  <div class="tv-progress" id="tvProgressWrap">
+    <div class="tv-progress-bar" id="tvProgressBar"></div>
+  </div>
+
+  <div class="tv-hud" id="tvHud">
+    <button class="btn btn-sm" id="btnPrev" title="Previous (Left Arrow)">⏮ Prev</button>
+    <button class="btn btn-sm btn-primary" id="btnPlayPause" title="Play / Pause (Space)">⏸ Pause</button>
+    <button class="btn btn-sm" id="btnNext" title="Next (Right Arrow)">⏭ Next</button>
+    <span class="tv-counter" id="tvCounter">0 / 0</span>
+    <button class="btn btn-sm" id="btnFullscreen" title="Fullscreen (F)">⛶ Fullscreen</button>
+    <a class="btn btn-sm btn-accent" href="/" target="_blank" rel="noopener">⚙ Studio</a>
+  </div>
+
+  <!-- Privacy Curtain (when Privacy Mode is toggled ON) -->
+  <div class="tv-privacy-curtain" id="tvPrivacyCurtain">
+    <div>
+      <div style="font-size: 3rem; margin-bottom: 10px;">🔒</div>
+      <h2 style="font-size: 1.6rem; margin-bottom: 6px;">Privacy Mode Active</h2>
+      <p style="color: #9ca3af;">Photos &amp; GIFs are hidden. Turn off Privacy Lock in Studio to resume.</p>
+    </div>
+  </div>
+
+  <!-- TV PIN Unlock Overlay (when Protect TV is enabled) -->
+  <div class="lock-overlay" id="tvLockOverlay">
+    <div class="lock-card">
+      <div class="lock-icon">📺🔒</div>
+      <h2>TV Display Locked</h2>
+      <p>Enter your Security PIN to view the private slideshow.</p>
+      <input type="password" class="input" id="tvPinInput" placeholder="Enter PIN" autocomplete="current-password" />
+      <button class="btn btn-primary" id="tvUnlockBtn" style="width:100%; margin-top:12px;">Unlock TV</button>
+      <div class="lock-error" id="tvLockError"></div>
+    </div>
+  </div>
+
+  <script src="/js/tv.js"></script>
+</body>
+</html>
