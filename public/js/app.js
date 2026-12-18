@@ -973,7 +973,13 @@ function applyServerPayload(payload) {
   if (payload.tv) state.tv = payload.tv;
 
   if (storageAlertSection) {
-    storageAlertSection.hidden = state.storageMode !== 'ephemeral-tmp';
+    storageAlertSection.hidden = state.storageMode !== 'ephemeral-tmp' && state.storageMode !== 'blob-suspended';
+    if (state.storageMode === 'blob-suspended') {
+      storageAlertSection.firstElementChild.innerHTML =
+        '<strong>⚠️ Connected Vercel Blob Store is Suspended (Quota Exceeded):</strong> ' +
+        'Aapka Blob store (<code>privatechat-store</code>) suspended hai — isliye photos save nahi ho pa rahi! ' +
+        'Storage tab me <strong>Neon</strong> (Marketplace Postgres) connect karein (512 MB free, <code>DATABASE_URL</code> auto-set hoga).';
+    }
   }
 
   syncSettingsInputs(state.tv.settings || {});

@@ -25,11 +25,18 @@ function isBlobEnabled() {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 }
 
+let blobSuspended = false;
+
 function getStorageMode() {
   if (isPostgresEnabled()) return 'postgres';
-  if (isBlobEnabled()) return 'vercel-blob';
+  if (isBlobEnabled()) return blobSuspended ? 'blob-suspended' : 'vercel-blob';
   if (process.env.VERCEL) return 'ephemeral-tmp';
   return 'local-disk';
+}
+
+function isBlobSuspendedErr(err) {
+  const msg = String(err?.message || err?.name || '').toLowerCase();
+  return err?.name === 'BlobStoreSuspendedError' || msg.includes('suspended');
 }
 
 async function getPg() {
@@ -111,17 +118,21 @@ async function readJson(key) {
     return typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { get } = getBlobSdk();
     try {
-      const res = await get(`state/${key}`, { access: 'private', useCache: false });
+      const res = await get(`tv-slideshow/state/${key}`, { access: 'private', useCache: false });
       if (!res || res.statusCode !== 200 || !res.stream) return null;
       const text = await new Response(res.stream).text();
       if (!text || !text.trim()) return null;
       return JSON.parse(text);
     } catch (err) {
       if (err?.name === 'BlobNotFoundError' || err?.statusCode === 404) return null;
-      throw err;
+      if (isBlobSuspendedErr(err)) {
+        blobSuspended = true;
+      } else {
+        throw err;
+      }
     }
   }
 
@@ -145,15 +156,23 @@ async function writeJson(key, dataObj) {
     return;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { put } = getBlobSdk();
-    await put(`state/${key}`, JSON.stringify(dataObj, null, 2), {
-      access: 'private',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: 'application/json'
-    });
-    return;
+    try {
+      await put(`tv-slideshow/state/${key}`, JSON.stringify(dataObj, null, 2), {
+        access: 'private',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: 'application/json'
+      });
+      return;
+    } catch (err) {
+      if (isBlobSuspendedErr(err)) {
+        blobSuspended = true;
+      } else {
+        throw err;
+      }
+    }
   }
 
   const filePath = path.join(DATA_DIR, key);
@@ -175,15 +194,23 @@ async function saveMedia(filename, buffer, contentType) {
     return;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { put } = getBlobSdk();
-    await put(`media/${safeName}`, buffer, {
-      access: 'private',
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: mime
-    });
-    return;
+    try {
+      await put(`tv-slideshow/media/${safeName}`, buffer, {
+        access: 'private',
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: mime
+      });
+      return;
+    } catch (err) {
+      if (isBlobSuspendedErr(err)) {
+        blobSuspended = true;
+      } else {
+        throw err;
+      }
+    }
   }
 
   ensureLocalDirs();
@@ -212,10 +239,10 @@ async function streamMedia(filename, res) {
     return;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { get } = getBlobSdk();
     try {
-      const result = await get(`media/${safeName}`, { access: 'private' });
+      const result = await get(`tv-slideshow/media/${safeName}`, { access: 'private' });
       if (!result || result.statusCode !== 200 || !result.stream) {
         return res.status(404).json({ error: 'Media not found.' });
       }
@@ -227,7 +254,11 @@ async function streamMedia(filename, res) {
       if (err?.name === 'BlobNotFoundError' || err?.statusCode === 404) {
         return res.status(404).json({ error: 'Media not found.' });
       }
-      throw err;
+      if (isBlobSuspendedErr(err)) {
+        blobSuspended = true;
+      } else {
+        throw err;
+      }
     }
   }
 
@@ -249,12 +280,15 @@ async function deleteMedia(filename) {
     return;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { del } = getBlobSdk();
     try {
-      await del(`media/${safeName}`);
-    } catch {}
-    return;
+      await del(`tv-slideshow/media/${safeName}`);
+      return;
+    } catch (err) {
+      if (isBlobSuspendedErr(err)) blobSuspended = true;
+      else return;
+    }
   }
 
   const filePath = path.join(UPLOADS_DIR, safeName);
@@ -271,13 +305,14 @@ async function mediaExists(filename) {
     return rows.length > 0;
   }
 
-  if (isBlobEnabled()) {
+  if (isBlobEnabled() && !blobSuspended) {
     const { head } = getBlobSdk();
     try {
-      await head(`media/${safeName}`);
+      await head(`tv-slideshow/media/${safeName}`);
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (isBlobSuspendedErr(err)) blobSuspended = true;
+      else return false;
     }
   }
   return fs.existsSync(path.join(UPLOADS_DIR, safeName));
