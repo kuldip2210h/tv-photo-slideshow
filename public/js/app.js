@@ -8,11 +8,20 @@ const GRADIENTS = [
 ];
 
 const state = {
+  currentTvId: new URLSearchParams(window.location.search).get('tv') || 'tv-1',
   activeTab: 'upload',
   selectedFiles: [],
   selectedPreviewUrl: null,
   selectedGradient: GRADIENTS[0],
-  serverState: {
+  version: 0,
+  storageMode: 'local-disk',
+  networkUrls: [],
+  tvsSummary: [],
+  selectedTargetTvIds: null, // null means "current TV only"
+  tv: {
+    id: 'tv-1',
+    name: 'TV 1',
+    privacyLocked: false,
     settings: {
       duration: 6,
       transition: 'fade',
@@ -49,6 +58,26 @@ const slideCountLabel = document.getElementById('slideCountLabel');
 const networkLinks = document.getElementById('networkLinks');
 const connectionText = document.getElementById('connectionText');
 
+// Fleet DOM
+const tvFleetGrid = document.getElementById('tvFleetGrid');
+const activeTvTitle = document.getElementById('activeTvTitle');
+const activeTvUrlPreview = document.getElementById('activeTvUrlPreview');
+const openCurrentTvLink = document.getElementById('openCurrentTvLink');
+const launchTvPlaylistLink = document.getElementById('launchTvPlaylistLink');
+const composerHeading = document.getElementById('composerHeading');
+const playlistHeading = document.getElementById('playlistHeading');
+const settingsHeading = document.getElementById('settingsHeading');
+const copyTvUrlBtn = document.getElementById('copyTvUrlBtn');
+const allTvLinksBtn = document.getElementById('allTvLinksBtn');
+const renameTvBtn = document.getElementById('renameTvBtn');
+const addTvBtn = document.getElementById('addTvBtn');
+const targetTvChecks = document.getElementById('targetTvChecks');
+const selectOnlyCurrentTvBtn = document.getElementById('selectOnlyCurrentTvBtn');
+const selectAllTvsBtn = document.getElementById('selectAllTvsBtn');
+const linksModal = document.getElementById('linksModal');
+const closeLinksModal = document.getElementById('closeLinksModal');
+const tvLinksList = document.getElementById('tvLinksList');
+
 // Settings DOM
 const settingDuration = document.getElementById('settingDuration');
 const settingTransition = document.getElementById('settingTransition');
@@ -71,14 +100,36 @@ const closeEditModal = document.getElementById('closeEditModal');
 const cancelEditBtn = document.getElementById('cancelEditBtn');
 const saveEditBtn = document.getElementById('saveEditBtn');
 
+// Security, Privacy & Backup DOM
+const tvPrivacyBtn = document.getElementById('tvPrivacyBtn');
+const privacyLockBtn = document.getElementById('privacyLockBtn');
+const logoutBtn = document.getElementById('logoutBtn');
+const pinStatusBadge = document.getElementById('pinStatusBadge');
+const newPinInput = document.getElementById('newPinInput');
+const savePinBtn = document.getElementById('savePinBtn');
+const protectTvCheckbox = document.getElementById('protectTvCheckbox');
+const disablePinRow = document.getElementById('disablePinRow');
+const currentPinForDisable = document.getElementById('currentPinForDisable');
+const disablePinBtn = document.getElementById('disablePinBtn');
+const restoreBackupBtn = document.getElementById('restoreBackupBtn');
+const restoreFileInput = document.getElementById('restoreFileInput');
+const studioLockOverlay = document.getElementById('studioLockOverlay');
+const unlockPinInput = document.getElementById('unlockPinInput');
+const unlockPinBtn = document.getElementById('unlockPinBtn');
+const unlockError = document.getElementById('unlockError');
+
 const toastEl = document.getElementById('toast');
 let toastTimer = null;
+let studioEventSource = null;
+let studioPollTimer = null;
+let lastSecAt = '';
+let securityState = { pinEnabled: false, authenticated: true, protectTv: true, privacyLocked: false };
 
 function showToast(message) {
   toastEl.textContent = message;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3000);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
 }
 
 function escapeHtml(str) {
@@ -88,6 +139,35 @@ function escapeHtml(str) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function getTvShortPath(tvId) {
+  const m = /^tv-(\d+)$/.exec(tvId);
+  return m ? `/tv/${m[1]}` : `/tv/${tvId}`;
+}
+
+function getBaseOrigin() {
+  if (Array.isArray(state.networkUrls) && state.networkUrls.length > 0) {
+    // Prefer LAN IP when on localhost if available, otherwise current origin
+    return window.location.origin;
+  }
+  return window.location.origin;
+}
+
+async function safeFetchJson(url, options = {}) {
+  const res = await fetch(url, options);
+  if (res.status === 401 && !url.includes('/api/auth/')) {
+    securityState.authenticated = false;
+    updateSecurityUI();
+  }
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: res.status === 413 ? 'File is too large (max 4 MB per photo/GIF on cloud).' : (text || `HTTP ${res.status}`) };
+  }
+  return { res, data };
 }
 
 function initGradientPresets() {
@@ -151,13 +231,13 @@ function renderPreview() {
     layer.appendChild(bg);
 
     const img = document.createElement('img');
-    img.className = `slide-media fit-${state.serverState.settings.fit || 'contain'}`;
+    img.className = `slide-media fit-${state.tv.settings.fit || 'contain'}`;
     img.src = mediaUrl;
     img.alt = 'Preview';
     layer.appendChild(img);
   }
 
-  const displayText = text || (!mediaUrl && !isTextOnly ? 'Live Preview — Select a photo/GIF or write text' : '');
+  const displayText = text || (!mediaUrl && !isTextOnly ? `Preview for ${state.tv.name} — Select a photo/GIF or write text` : '');
   if (displayText) {
     const wrap = document.createElement('div');
     wrap.className = `slide-text-wrap pos-${style.position}`;
@@ -225,20 +305,83 @@ function clearComposer() {
   renderPreview();
 }
 
-async function safeFetchJson(url, options = {}) {
-  const res = await fetch(url, options);
-  if (res.status === 401 && typeof securityState !== 'undefined' && !url.includes('/api/auth/')) {
-    securityState.authenticated = false;
-    updateSecurityUI();
-  }
-  const text = await res.text();
-  let data = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: res.status === 413 ? 'File is too large (max 4 MB per photo/GIF on cloud).' : (text || `HTTP ${res.status}`) };
-  }
-  return { res, data };
+function getSelectedTargetTvIds() {
+  const checked = Array.from(targetTvChecks.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+  return checked.length > 0 ? checked : [state.currentTvId];
+}
+
+function renderTargetTvCheckboxes() {
+  const selectedSet = state.selectedTargetTvIds
+    ? new Set(state.selectedTargetTvIds)
+    : new Set([state.currentTvId]);
+
+  targetTvChecks.innerHTML = '';
+  state.tvsSummary.forEach((item) => {
+    const lbl = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = item.id;
+    cb.checked = selectedSet.has(item.id);
+    cb.addEventListener('change', () => {
+      state.selectedTargetTvIds = Array.from(targetTvChecks.querySelectorAll('input:checked')).map((x) => x.value);
+    });
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(item.name));
+    targetTvChecks.appendChild(lbl);
+  });
+}
+
+function renderTvFleet() {
+  tvFleetGrid.innerHTML = '';
+  state.tvsSummary.forEach((item) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `tv-pill ${item.id === state.currentTvId ? 'active' : ''}`;
+    btn.innerHTML = `
+      <span>📺 ${escapeHtml(item.name)}</span>
+      <span class="tv-pill-count">${item.activeSlides}</span>
+      ${item.privacyLocked ? '<span title="Privacy Locked">🔒</span>' : ''}
+    `;
+    btn.addEventListener('click', () => switchTv(item.id));
+    tvFleetGrid.appendChild(btn);
+  });
+
+  const tvPath = getTvShortPath(state.currentTvId);
+  const fullUrl = `${getBaseOrigin()}${tvPath}`;
+  activeTvTitle.textContent = `Selected: ${state.tv.name}`;
+  activeTvUrlPreview.textContent = fullUrl;
+  openCurrentTvLink.href = tvPath;
+  openCurrentTvLink.textContent = `▶ Open ${state.tv.name}`;
+  launchTvPlaylistLink.href = tvPath;
+  composerHeading.textContent = `Send to ${state.tv.name}`;
+  playlistHeading.textContent = `${state.tv.name} Playlist & Remote`;
+  settingsHeading.textContent = `${state.tv.name} Slideshow Settings`;
+
+  renderTargetTvCheckboxes();
+  renderNetworkLinks();
+}
+
+function renderNetworkLinks() {
+  const tvPath = getTvShortPath(state.currentTvId);
+  const urls = Array.isArray(state.networkUrls) && state.networkUrls.length > 0
+    ? state.networkUrls
+    : [window.location.origin];
+  const storageHint = state.storageMode === 'ephemeral-tmp'
+    ? '<div style="margin-top:6px;color:#fcd34d;">⚠️ Temporary cloud storage active — connect Neon Postgres (DATABASE_URL) in Vercel Storage so photos never reset between cold starts.</div>'
+    : '';
+
+  networkLinks.innerHTML = urls
+    .map((u) => `<div>${escapeHtml(state.tv.name)}: <code>${escapeHtml(u)}${escapeHtml(tvPath)}</code></div>`)
+    .join('') + storageHint;
+}
+
+async function switchTv(tvId) {
+  state.currentTvId = tvId;
+  state.selectedTargetTvIds = null; // reset target to newly selected TV
+  const url = new URL(window.location.href);
+  url.searchParams.set('tv', tvId);
+  window.history.replaceState({}, '', url);
+  await loadInitialState();
 }
 
 async function submitSlide() {
@@ -251,6 +394,7 @@ async function submitSlide() {
     const textStyle = getComposerTextStyle();
     const duration = slideDuration.value ? Number(slideDuration.value) : null;
     const showNow = showNowCheckbox.checked;
+    const targetTvIds = getSelectedTargetTvIds();
 
     if (state.activeTab === 'upload') {
       if (state.selectedFiles.length === 0) {
@@ -259,9 +403,8 @@ async function submitSlide() {
       }
 
       let uploadedCount = 0;
-      let latestState = null;
+      let latestPayload = null;
 
-      // Upload files individually so multi-photo batches don't exceed serverless payload limits
       for (let i = 0; i < state.selectedFiles.length; i++) {
         const file = state.selectedFiles[i];
         submitSlideBtn.textContent = state.selectedFiles.length > 1
@@ -269,6 +412,8 @@ async function submitSlide() {
           : 'Uploading...';
         const formData = new FormData();
         formData.append('files', file);
+        formData.append('tvId', state.currentTvId);
+        formData.append('tvIds', JSON.stringify(targetTvIds));
         formData.append('text', text);
         formData.append('textStyle', JSON.stringify(textStyle));
         if (duration) formData.append('duration', String(duration));
@@ -277,12 +422,12 @@ async function submitSlide() {
         const { res, data } = await safeFetchJson('/api/slides/upload', { method: 'POST', body: formData });
         if (!res.ok) throw new Error(data.error || `Upload failed for ${file.name}`);
         uploadedCount += (data.slides || []).length;
-        latestState = data.state;
+        latestPayload = data;
       }
 
-      if (latestState) applyServerState(latestState);
+      if (latestPayload) applyServerPayload(latestPayload);
       clearComposer();
-      showToast(`Uploaded ${uploadedCount} slide(s) to TV slideshow!`);
+      showToast(`Sent ${uploadedCount} slide(s) to ${targetTvIds.length} TV(s)!`);
     } else if (state.activeTab === 'url') {
       const url = mediaUrlInput.value.trim();
       if (!url) {
@@ -293,12 +438,12 @@ async function submitSlide() {
       const { res, data } = await safeFetchJson('/api/slides/url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, type, text, textStyle, duration, showNow })
+        body: JSON.stringify({ tvId: state.currentTvId, tvIds: targetTvIds, url, type, text, textStyle, duration, showNow })
       });
       if (!res.ok) throw new Error(data.error || 'Failed to add URL');
-      applyServerState(data.state);
+      applyServerPayload(data);
       clearComposer();
-      showToast('Media URL added to TV slideshow!');
+      showToast(`Media URL sent to ${targetTvIds.length} TV(s)!`);
     } else {
       if (!text) {
         showToast('Write some text for the text slide.');
@@ -307,12 +452,12 @@ async function submitSlide() {
       const { res, data } = await safeFetchJson('/api/slides/url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'text', text, textStyle, duration, showNow })
+        body: JSON.stringify({ tvId: state.currentTvId, tvIds: targetTvIds, type: 'text', text, textStyle, duration, showNow })
       });
       if (!res.ok) throw new Error(data.error || 'Failed to create text slide');
-      applyServerState(data.state);
+      applyServerPayload(data);
       clearComposer();
-      showToast('Text slide added to TV slideshow!');
+      showToast(`Text slide sent to ${targetTvIds.length} TV(s)!`);
     }
   } catch (err) {
     showToast(err.message || 'Something went wrong.');
@@ -323,12 +468,12 @@ async function submitSlide() {
 }
 
 function renderPlaylist() {
-  const slides = state.serverState.slides || [];
+  const slides = state.tv.slides || [];
   const activeCount = slides.filter((s) => s.active !== false).length;
-  slideCountLabel.textContent = `${activeCount} active of ${slides.length} total slides`;
+  slideCountLabel.textContent = `${activeCount} active of ${slides.length} total slides on ${state.tv.name}`;
 
   if (slides.length === 0) {
-    playlistContainer.innerHTML = '<p style="color: var(--muted); font-size: 0.9rem;">No slides yet. Upload a JPG, send a GIF, or add a text slide on the left.</p>';
+    playlistContainer.innerHTML = `<p style="color: var(--muted); font-size: 0.9rem;">No slides on ${escapeHtml(state.tv.name)} yet. Upload a JPG, send a GIF, or add a text slide on the left.</p>`;
     return;
   }
 
@@ -337,7 +482,6 @@ function renderPlaylist() {
     const item = document.createElement('div');
     item.className = `slide-item ${slide.active === false ? 'inactive' : ''}`;
 
-    // Thumbnail
     const thumb = document.createElement('div');
     thumb.className = 'slide-thumb';
     if (slide.type === 'text' || !slide.url) {
@@ -350,12 +494,11 @@ function renderPlaylist() {
       thumb.appendChild(img);
     }
 
-    // Meta
     const meta = document.createElement('div');
     meta.className = 'slide-meta';
     const badgeClass = slide.type === 'gif' ? 'gif' : slide.type === 'text' ? 'text' : '';
     const title = slide.text || slide.originalName || 'Photo Slide';
-    const durText = slide.duration ? `${slide.duration}s` : `${state.serverState.settings.duration}s`;
+    const durText = slide.duration ? `${slide.duration}s` : `${state.tv.settings.duration}s`;
     meta.innerHTML = `
       <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px;">
         <span class="badge ${badgeClass}">${escapeHtml(slide.type || 'image')}</span>
@@ -365,14 +508,13 @@ function renderPlaylist() {
       <p>${escapeHtml(slide.originalName || slide.url || 'Text Announcement')}</p>
     `;
 
-    // Actions
     const actions = document.createElement('div');
     actions.className = 'slide-actions';
 
     const showBtn = document.createElement('button');
     showBtn.className = 'btn btn-sm btn-accent';
     showBtn.textContent = 'Show';
-    showBtn.title = 'Jump TV to this slide';
+    showBtn.title = `Jump ${state.tv.name} to this slide`;
     showBtn.onclick = () => sendTvControl('jump', slide.id);
 
     const upBtn = document.createElement('button');
@@ -410,38 +552,37 @@ function renderPlaylist() {
 }
 
 async function moveSlide(index, delta) {
-  const slides = [...state.serverState.slides];
+  const slides = [...state.tv.slides];
   const target = index + delta;
   if (target < 0 || target >= slides.length) return;
   const [moved] = slides.splice(index, 1);
   slides.splice(target, 0, moved);
 
   const orderedIds = slides.map((s) => s.id);
-  const res = await fetch('/api/slides/reorder', {
+  const { res, data } = await safeFetchJson('/api/slides/reorder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ orderedIds })
+    body: JSON.stringify({ tvId: state.currentTvId, orderedIds })
   });
-  const data = await res.json();
-  if (res.ok) applyServerState(data.state);
+  if (res.ok) applyServerPayload(data);
 }
 
 async function toggleSlideActive(slide) {
-  const res = await fetch(`/api/slides/${slide.id}`, {
+  const { res, data } = await safeFetchJson(`/api/slides/${slide.id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ active: slide.active === false })
+    body: JSON.stringify({ tvId: state.currentTvId, active: slide.active === false })
   });
-  const data = await res.json();
-  if (res.ok) applyServerState(data.state);
+  if (res.ok) applyServerPayload(data);
 }
 
 async function deleteSlide(id) {
-  if (!confirm('Delete this slide from the slideshow?')) return;
-  const res = await fetch(`/api/slides/${id}`, { method: 'DELETE' });
-  const data = await res.json();
+  if (!confirm(`Delete this slide from ${state.tv.name}?`)) return;
+  const { res, data } = await safeFetchJson(`/api/slides/${id}?tvId=${encodeURIComponent(state.currentTvId)}`, {
+    method: 'DELETE'
+  });
   if (res.ok) {
-    applyServerState(data.state);
+    applyServerPayload(data);
     showToast('Slide removed.');
   } else {
     showToast(data.error || 'Failed to remove slide.');
@@ -466,6 +607,7 @@ function closeModal() {
 async function saveSlideEdit() {
   const id = editSlideId.value;
   const payload = {
+    tvId: state.currentTvId,
     text: editText.value,
     duration: editDuration.value ? Number(editDuration.value) : null,
     textStyle: {
@@ -476,14 +618,13 @@ async function saveSlideEdit() {
     }
   };
 
-  const res = await fetch(`/api/slides/${id}`, {
+  const { res, data } = await safeFetchJson(`/api/slides/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json();
   if (res.ok) {
-    applyServerState(data.state);
+    applyServerPayload(data);
     closeModal();
     showToast('Slide updated!');
   } else {
@@ -492,15 +633,16 @@ async function saveSlideEdit() {
 }
 
 async function sendTvControl(action, slideId = null) {
-  await fetch('/api/tv/control', {
+  await safeFetchJson('/api/tv/control', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, slideId })
+    body: JSON.stringify({ tvId: state.currentTvId, action, slideId })
   });
 }
 
 async function saveSettings() {
   const payload = {
+    tvId: state.currentTvId,
     duration: Number(settingDuration.value) || 6,
     transition: settingTransition.value,
     fit: settingFit.value,
@@ -508,15 +650,14 @@ async function saveSettings() {
     showClock: settingClock.checked,
     showProgress: settingProgress.checked
   };
-  const res = await fetch('/api/settings', {
+  const { res, data } = await safeFetchJson('/api/settings', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json();
   if (res.ok) {
-    applyServerState(data.state);
-    showToast('TV slideshow settings saved!');
+    applyServerPayload(data);
+    showToast(`${state.tv.name} slideshow settings saved!`);
   }
 }
 
@@ -529,51 +670,19 @@ function syncSettingsInputs(settings) {
   settingProgress.checked = settings.showProgress !== false;
 }
 
-function applyServerState(nextState) {
-  if (!nextState) return;
-  state.serverState = nextState;
-  syncSettingsInputs(nextState.settings || {});
+function applyServerPayload(payload) {
+  if (!payload) return;
+  if (payload.version) state.version = payload.version;
+  if (payload.storageMode) state.storageMode = payload.storageMode;
+  if (Array.isArray(payload.networkUrls)) state.networkUrls = payload.networkUrls;
+  if (Array.isArray(payload.tvsSummary)) state.tvsSummary = payload.tvsSummary;
+  if (payload.tv) state.tv = payload.tv;
+
+  syncSettingsInputs(state.tv.settings || {});
+  renderTvFleet();
   renderPlaylist();
   renderPreview();
-}
-
-// Security, Privacy & Backup DOM
-const privacyLockBtn = document.getElementById('privacyLockBtn');
-const logoutBtn = document.getElementById('logoutBtn');
-const pinStatusBadge = document.getElementById('pinStatusBadge');
-const newPinInput = document.getElementById('newPinInput');
-const savePinBtn = document.getElementById('savePinBtn');
-const protectTvCheckbox = document.getElementById('protectTvCheckbox');
-const disablePinRow = document.getElementById('disablePinRow');
-const currentPinForDisable = document.getElementById('currentPinForDisable');
-const disablePinBtn = document.getElementById('disablePinBtn');
-const restoreBackupBtn = document.getElementById('restoreBackupBtn');
-const restoreFileInput = document.getElementById('restoreFileInput');
-const studioLockOverlay = document.getElementById('studioLockOverlay');
-const unlockPinInput = document.getElementById('unlockPinInput');
-const unlockPinBtn = document.getElementById('unlockPinBtn');
-const unlockError = document.getElementById('unlockError');
-
-let studioEventSource = null;
-let studioPollTimer = null;
-let lastSecAt = '';
-let securityState = { pinEnabled: false, authenticated: true, protectTv: true, privacyLocked: false };
-
-function startStudioSyncLoop() {
-  if (studioPollTimer) clearInterval(studioPollTimer);
-  studioPollTimer = setInterval(async () => {
-    if (securityState.pinEnabled && !securityState.authenticated) return;
-    try {
-      const ver = Number(state.serverState?.version || 0);
-      const { res, data } = await safeFetchJson(`/api/sync?version=${ver}&secAt=${encodeURIComponent(lastSecAt)}`);
-      if (!res.ok || !data.changed) return;
-      if (data.secAt) lastSecAt = data.secAt;
-      securityState.protectTv = data.protectTv;
-      securityState.privacyLocked = data.privacyLocked;
-      updateSecurityUI();
-      if (data.state) applyServerState(data.state);
-    } catch {}
-  }, 5000);
+  updateSecurityUI();
 }
 
 function updateSecurityUI() {
@@ -582,44 +691,51 @@ function updateSecurityUI() {
   logoutBtn.hidden = !securityState.pinEnabled;
   disablePinRow.style.display = securityState.pinEnabled ? 'flex' : 'none';
   protectTvCheckbox.checked = securityState.protectTv !== false;
-  privacyLockBtn.textContent = securityState.privacyLocked ? '🔒 Privacy Lock: ON' : '🔒 Privacy Lock: OFF';
+
+  tvPrivacyBtn.textContent = state.tv.privacyLocked ? '🔒 This TV Lock: ON' : '🔒 This TV Lock: OFF';
+  tvPrivacyBtn.classList.toggle('btn-danger', Boolean(state.tv.privacyLocked));
+
+  privacyLockBtn.textContent = securityState.privacyLocked ? '🔒 Lock All TVs: ON' : '🔒 Lock All TVs: OFF';
   privacyLockBtn.classList.toggle('btn-danger', Boolean(securityState.privacyLocked));
+
   studioLockOverlay.classList.toggle('open', Boolean(securityState.pinEnabled && !securityState.authenticated));
 }
 
 async function loadInitialState() {
-  const res = await fetch('/api/state');
+  const { res, data } = await safeFetchJson(`/api/state?tvId=${encodeURIComponent(state.currentTvId)}`);
   if (res.status === 401) {
     securityState.authenticated = false;
     updateSecurityUI();
     return;
   }
-  const data = await res.json();
-  applyServerState(data);
-
-  if (Array.isArray(data.networkUrls) && data.networkUrls.length > 0) {
-    const storageHint = data.storageMode === 'ephemeral-tmp'
-      ? '<div style="margin-top:6px;color:#fcd34d;">⚠️ Temporary cloud storage active — connect Neon Postgres (DATABASE_URL) in Vercel Storage so photos never reset between cold starts.</div>'
-      : '';
-    networkLinks.innerHTML = data.networkUrls
-      .map((u) => `<div>Studio: <code>${escapeHtml(u)}</code> · TV: <code>${escapeHtml(u)}/tv</code></div>`)
-      .join('') + storageHint;
+  if (data.globalPrivacyLocked !== undefined) {
+    securityState.privacyLocked = data.globalPrivacyLocked;
   }
+  applyServerPayload(data);
 }
 
 function connectSSE() {
-  if (studioEventSource) {
-    studioEventSource.close();
-  }
-  const es = new EventSource('/api/events');
+  if (studioEventSource) studioEventSource.close();
+  const es = new EventSource(`/api/events?tvId=${encodeURIComponent(state.currentTvId)}`);
   studioEventSource = es;
   es.addEventListener('connected', () => {
     connectionText.textContent = 'Live Sync Connected';
   });
   es.addEventListener('state', (e) => {
     try {
-      const next = JSON.parse(e.data);
-      applyServerState(next);
+      const payload = JSON.parse(e.data);
+      if (payload.version) state.version = payload.version;
+      if (payload.tvs && payload.tvs[state.currentTvId]) {
+        state.tv = payload.tvs[state.currentTvId];
+        state.tvsSummary = Object.values(payload.tvs).map((t) => ({
+          id: t.id,
+          name: t.name,
+          totalSlides: t.slides.length,
+          activeSlides: t.slides.filter((s) => s.active !== false).length,
+          privacyLocked: t.privacyLocked
+        }));
+        applyServerPayload({ tv: state.tv, tvsSummary: state.tvsSummary, version: payload.version });
+      }
     } catch {}
   });
   es.addEventListener('security', (e) => {
@@ -635,9 +751,26 @@ function connectSSE() {
   };
 }
 
+function startStudioSyncLoop() {
+  if (studioPollTimer) clearInterval(studioPollTimer);
+  studioPollTimer = setInterval(async () => {
+    if (securityState.pinEnabled && !securityState.authenticated) return;
+    try {
+      const { res, data } = await safeFetchJson(
+        `/api/sync?tvId=${encodeURIComponent(state.currentTvId)}&version=${state.version}&secAt=${encodeURIComponent(lastSecAt)}`
+      );
+      if (!res.ok || !data.changed) return;
+      if (data.secAt) lastSecAt = data.secAt;
+      securityState.protectTv = data.protectTv;
+      securityState.privacyLocked = data.globalPrivacyLocked;
+      applyServerPayload(data);
+    } catch {}
+  }, 5000);
+}
+
 async function initStudio() {
-  const authRes = await fetch('/api/auth/status');
-  securityState = await authRes.json();
+  const { data } = await safeFetchJson('/api/auth/status');
+  securityState = data;
   updateSecurityUI();
   if (!securityState.pinEnabled || securityState.authenticated) {
     await loadInitialState();
@@ -649,12 +782,11 @@ async function initStudio() {
 async function unlockStudio() {
   unlockError.textContent = '';
   const pin = unlockPinInput.value.trim();
-  const res = await fetch('/api/auth/login', {
+  const { res, data } = await safeFetchJson('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin })
   });
-  const data = await res.json();
   if (!res.ok) {
     unlockError.textContent = data.error || 'Invalid PIN';
     return;
@@ -673,12 +805,11 @@ async function savePin() {
     showToast('PIN must be at least 4 characters.');
     return;
   }
-  const res = await fetch('/api/auth/setup', {
+  const { res, data } = await safeFetchJson('/api/auth/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pin, protectTv: protectTvCheckbox.checked })
   });
-  const data = await res.json();
   if (!res.ok) {
     showToast(data.error || 'Failed to save PIN.');
     return;
@@ -688,17 +819,16 @@ async function savePin() {
   securityState.authenticated = true;
   securityState.protectTv = data.protectTv;
   updateSecurityUI();
-  showToast('Security PIN enabled! Your studio & data are protected.');
+  showToast('Admin PIN enabled! Studio & TVs are protected.');
 }
 
 async function disablePin() {
   const currentPin = currentPinForDisable.value.trim();
-  const res = await fetch('/api/security', {
+  const { res, data } = await safeFetchJson('/api/security', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ disablePin: true, currentPin })
   });
-  const data = await res.json();
   if (!res.ok) {
     showToast(data.error || 'Could not remove PIN.');
     return;
@@ -709,33 +839,44 @@ async function disablePin() {
   showToast('PIN lock removed.');
 }
 
-async function togglePrivacyLock() {
+async function toggleGlobalPrivacyLock() {
   const nextVal = !securityState.privacyLocked;
-  const res = await fetch('/api/security', {
+  const { res, data } = await safeFetchJson('/api/security', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ privacyLocked: nextVal })
   });
   if (res.ok) {
-    const data = await res.json();
     securityState.privacyLocked = data.privacyLocked;
     updateSecurityUI();
-    showToast(nextVal ? 'Privacy Lock ON — TV screen hidden!' : 'Privacy Lock OFF — TV resumed.');
+    showToast(nextVal ? 'All TVs locked for privacy!' : 'All TVs resumed.');
+  }
+}
+
+async function toggleCurrentTvPrivacy() {
+  const nextVal = !state.tv.privacyLocked;
+  const { res, data } = await safeFetchJson(`/api/tvs/${encodeURIComponent(state.currentTvId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ privacyLocked: nextVal })
+  });
+  if (res.ok) {
+    applyServerPayload(data);
+    showToast(nextVal ? `${state.tv.name} hidden (Privacy Lock ON)` : `${state.tv.name} resumed.`);
   }
 }
 
 async function updateProtectTv() {
   if (!securityState.pinEnabled) return;
-  const res = await fetch('/api/security', {
+  const { res, data } = await safeFetchJson('/api/security', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ protectTv: protectTvCheckbox.checked })
   });
   if (res.ok) {
-    const data = await res.json();
     securityState.protectTv = data.protectTv;
     updateSecurityUI();
-    showToast(data.protectTv ? 'TV Display is now PIN-protected.' : 'TV Display is open on local Wi-Fi.');
+    showToast(data.protectTv ? 'All TV Displays are now PIN-protected.' : 'TV Displays are open while Admin stays PIN-locked.');
   }
 }
 
@@ -751,20 +892,79 @@ async function handleRestoreFile(file) {
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
-    const res = await fetch('/api/restore', {
+    const { res, data } = await safeFetchJson(`/api/restore?tvId=${encodeURIComponent(state.currentTvId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(parsed)
     });
-    const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Restore failed');
-    applyServerState(data.state);
+    await loadInitialState();
     showToast(`Backup restored! Added ${data.added} slide(s).`);
   } catch (err) {
     showToast(err.message || 'Invalid backup JSON file.');
   } finally {
     restoreFileInput.value = '';
   }
+}
+
+async function renameCurrentTv() {
+  const nextName = prompt(`Enter new name for ${state.tv.name}:`, state.tv.name);
+  if (!nextName || !nextName.trim()) return;
+  const { res, data } = await safeFetchJson(`/api/tvs/${encodeURIComponent(state.currentTvId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: nextName.trim() })
+  });
+  if (res.ok) {
+    applyServerPayload(data);
+    showToast(`Renamed to "${data.tv.name}".`);
+  } else {
+    showToast(data.error || 'Could not rename TV.');
+  }
+}
+
+async function addNewTv() {
+  const nextName = prompt('Enter name for new TV (e.g. TV 11 - Reception):', '');
+  if (nextName === null) return;
+  const { res, data } = await safeFetchJson('/api/tvs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: nextName.trim() })
+  });
+  if (res.ok) {
+    state.currentTvId = data.tv.id;
+    applyServerPayload(data);
+    showToast(`Added ${data.tv.name}!`);
+  } else {
+    showToast(data.error || 'Could not add TV.');
+  }
+}
+
+function copyText(str, msg) {
+  navigator.clipboard?.writeText(str).then(() => showToast(msg)).catch(() => showToast(str));
+}
+
+function openAllTvLinksModal() {
+  const origin = getBaseOrigin();
+  tvLinksList.innerHTML = '';
+  state.tvsSummary.forEach((item) => {
+    const fullUrl = `${origin}${getTvShortPath(item.id)}`;
+    const row = document.createElement('div');
+    row.className = 'tv-link-row';
+    row.innerHTML = `
+      <div>
+        <strong>${escapeHtml(item.name)}</strong> (${item.activeSlides} active)<br />
+        <code>${escapeHtml(fullUrl)}</code>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button class="btn btn-sm" type="button">Copy</button>
+        <a class="btn btn-sm btn-accent" href="${escapeHtml(getTvShortPath(item.id))}" target="_blank" rel="noopener">Open ↗</a>
+      </div>
+    `;
+    row.querySelector('button').addEventListener('click', () => copyText(fullUrl, `Copied ${item.name} link!`));
+    tvLinksList.appendChild(row);
+  });
+  linksModal.classList.add('open');
 }
 
 // Event Wiring
@@ -806,13 +1006,33 @@ clearComposerBtn.addEventListener('click', clearComposer);
 saveSettingsBtn.addEventListener('click', saveSettings);
 savePinBtn.addEventListener('click', savePin);
 disablePinBtn.addEventListener('click', disablePin);
-privacyLockBtn.addEventListener('click', togglePrivacyLock);
+tvPrivacyBtn.addEventListener('click', toggleCurrentTvPrivacy);
+privacyLockBtn.addEventListener('click', toggleGlobalPrivacyLock);
 protectTvCheckbox.addEventListener('change', updateProtectTv);
 logoutBtn.addEventListener('click', logoutStudio);
 unlockPinBtn.addEventListener('click', unlockStudio);
 unlockPinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockStudio(); });
 restoreBackupBtn.addEventListener('click', () => restoreFileInput.click());
 restoreFileInput.addEventListener('change', (e) => handleRestoreFile(e.target.files[0]));
+
+copyTvUrlBtn.addEventListener('click', () => {
+  const fullUrl = `${getBaseOrigin()}${getTvShortPath(state.currentTvId)}`;
+  copyText(fullUrl, `Copied ${state.tv.name} link!`);
+});
+allTvLinksBtn.addEventListener('click', openAllTvLinksModal);
+closeLinksModal.addEventListener('click', () => linksModal.classList.remove('open'));
+linksModal.addEventListener('click', (e) => { if (e.target === linksModal) linksModal.classList.remove('open'); });
+renameTvBtn.addEventListener('click', renameCurrentTv);
+addTvBtn.addEventListener('click', addNewTv);
+
+selectOnlyCurrentTvBtn.addEventListener('click', () => {
+  state.selectedTargetTvIds = [state.currentTvId];
+  renderTargetTvCheckboxes();
+});
+selectAllTvsBtn.addEventListener('click', () => {
+  state.selectedTargetTvIds = state.tvsSummary.map((t) => t.id);
+  renderTargetTvCheckboxes();
+});
 
 document.querySelectorAll('[data-tv-action]').forEach((btn) => {
   btn.addEventListener('click', () => sendTvControl(btn.dataset.tvAction));

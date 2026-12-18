@@ -11,53 +11,135 @@ app.set('trust proxy', 1);
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const VIEWS_DIR = path.join(__dirname, 'views');
 
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
 const SESSION_COOKIE_NAME = 'tv_studio_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const DEFAULT_TV_COUNT = 10;
 
-const DEFAULT_STATE = {
-  version: 1,
-  updatedAt: new Date().toISOString(),
-  lastCommand: null,
-  settings: {
-    duration: 6,
-    transition: 'fade',
-    fit: 'contain',
-    showClock: true,
-    showProgress: true,
-    loop: true
-  },
-  slides: [
-    {
-      id: 'welcome-slide',
-      type: 'text',
-      url: null,
-      text: 'Welcome to TV Slideshow!\nUpload JPG photos, send GIFs, or write your own message from the Studio.',
-      textStyle: {
-        position: 'center',
-        color: '#ffffff',
-        size: 'large',
-        backdrop: 'glass',
-        bgGradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)'
-      },
-      duration: null,
-      active: true,
-      createdAt: new Date().toISOString()
-    }
-  ]
+const DEFAULT_TV_SETTINGS = {
+  duration: 6,
+  transition: 'fade',
+  fit: 'contain',
+  showClock: true,
+  showProgress: true,
+  loop: true
 };
 
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+function resolveTvId(raw) {
+  if (!raw || typeof raw !== 'string') return 'tv-1';
+  const clean = raw.trim().toLowerCase();
+  if (/^\d{1,3}$/.test(clean)) return `tv-${Number(clean)}`;
+  const slug = clean.replace(/[^a-z0-9-_]/g, '').slice(0, 32);
+  return slug || 'tv-1';
+}
+
+function createDefaultTv(tvId, displayName) {
+  return {
+    id: tvId,
+    name: displayName || tvId.toUpperCase().replace('-', ' '),
+    settings: { ...DEFAULT_TV_SETTINGS },
+    privacyLocked: false,
+    lastCommand: null,
+    slides: [
+      {
+        id: `${tvId}-welcome`,
+        type: 'text',
+        url: null,
+        originalName: 'Welcome Slide',
+        text: `${displayName || tvId.toUpperCase().replace('-', ' ')} Ready!\nUpload JPG photos, send GIFs, or write text from the Admin Panel.`,
+        textStyle: {
+          position: 'center',
+          color: '#ffffff',
+          size: 'large',
+          backdrop: 'glass',
+          bgGradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)'
+        },
+        duration: null,
+        active: true,
+        createdAt: new Date().toISOString()
+      }
+    ]
+  };
+}
+
+function normalizeTv(tvId, rawTv = {}) {
+  const defaultName = /^tv-(\d+)$/.test(tvId) ? `TV ${tvId.slice(3)}` : tvId.toUpperCase();
+  return {
+    id: tvId,
+    name: typeof rawTv.name === 'string' && rawTv.name.trim() ? rawTv.name.trim().slice(0, 48) : defaultName,
+    settings: { ...DEFAULT_TV_SETTINGS, ...(rawTv.settings || {}) },
+    privacyLocked: rawTv.privacyLocked === true,
+    lastCommand: rawTv.lastCommand || null,
+    slides: Array.isArray(rawTv.slides) ? rawTv.slides : []
+  };
+}
+
 function normalizeState(parsed) {
+  const tvs = {};
+
+  if (parsed && parsed.tvs && typeof parsed.tvs === 'object') {
+    for (const [rawId, rawTv] of Object.entries(parsed.tvs)) {
+      const tvId = resolveTvId(rawId);
+      tvs[tvId] = normalizeTv(tvId, rawTv);
+    }
+  } else if (parsed && Array.isArray(parsed.slides)) {
+    // Migrate legacy single-TV state seamlessly into tv-1
+    tvs['tv-1'] = normalizeTv('tv-1', {
+      name: 'TV 1',
+      settings: parsed.settings,
+      lastCommand: parsed.lastCommand,
+      slides: parsed.slides
+    });
+  }
+
+  for (let i = 1; i <= DEFAULT_TV_COUNT; i++) {
+    const id = `tv-${i}`;
+    if (!tvs[id]) {
+      tvs[id] = createDefaultTv(id, `TV ${i}`);
+    }
+  }
+
   return {
     version: Number(parsed?.version) || 1,
-    updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-    lastCommand: parsed?.lastCommand || null,
-    settings: { ...DEFAULT_STATE.settings, ...(parsed?.settings || {}) },
-    slides: Array.isArray(parsed?.slides) ? parsed.slides : []
+    updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : 'init',
+    tvs
   };
+}
+
+function getOrderedTvIds(tvs) {
+  return Object.keys(tvs).sort((a, b) => {
+    const ma = /^tv-(\d+)$/.exec(a);
+    const mb = /^tv-(\d+)$/.exec(b);
+    if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+    if (ma) return -1;
+    if (mb) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+function buildTvsSummary(state) {
+  return getOrderedTvIds(state.tvs).map((id) => {
+    const tv = state.tvs[id];
+    const activeSlides = tv.slides.filter((s) => s.active !== false).length;
+    return {
+      id: tv.id,
+      name: tv.name,
+      totalSlides: tv.slides.length,
+      activeSlides,
+      privacyLocked: tv.privacyLocked
+    };
+  });
+}
+
+function isMediaReferencedAnywhere(state, url) {
+  for (const tv of Object.values(state.tvs)) {
+    if (tv.slides.some((s) => s.url === url)) return true;
+  }
+  return false;
 }
 
 async function readState() {
@@ -80,7 +162,7 @@ async function readState() {
     console.error('Backup slides.backup.json unreadable:', err.message);
   }
 
-  const initial = JSON.parse(JSON.stringify(DEFAULT_STATE));
+  const initial = normalizeState({});
   await storageAdapter.writeJson('slides.json', initial);
   return initial;
 }
@@ -331,16 +413,26 @@ app.use((_req, res, next) => {
 
 app.use(express.json({ limit: '5mb' }));
 
-// Static UI shell assets
+// Static UI shell assets (CSS & JS only; HTML templates live in views/ and are explicitly routed)
 app.use('/css', express.static(path.join(PUBLIC_DIR, 'css')));
 app.use('/js', express.static(path.join(PUBLIC_DIR, 'js')));
 
+// TV Player Routes (zero Studio/Admin buttons on screen)
 app.get('/', (_req, res) => {
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  res.sendFile(path.join(VIEWS_DIR, 'tv.html'));
 });
 
 app.get('/tv', (_req, res) => {
-  res.sendFile(path.join(PUBLIC_DIR, 'tv.html'));
+  res.sendFile(path.join(VIEWS_DIR, 'tv.html'));
+});
+
+app.get('/tv/:tvId', (_req, res) => {
+  res.sendFile(path.join(VIEWS_DIR, 'tv.html'));
+});
+
+// Dedicated Admin Panel Route (only reachable via /admin)
+app.get('/admin', (_req, res) => {
+  res.sendFile(path.join(VIEWS_DIR, 'admin.html'));
 });
 
 const requireStudioAuth = asyncHandler(async (req, res, next) => {
@@ -450,8 +542,19 @@ app.patch('/api/security', requireStudioAuth, asyncHandler(async (req, res) => {
     }
     sec.pinHash = null;
   }
-
   await writeSecurityConfig(sec);
+
+  // Per-TV privacy lock support
+  if (typeof body.tvPrivacyLocked === 'boolean' && body.tvId) {
+    const tvId = resolveTvId(body.tvId);
+    const state = await readState();
+    if (state.tvs[tvId]) {
+      state.tvs[tvId].privacyLocked = body.tvPrivacyLocked;
+      const saved = await writeState(state);
+      broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+    }
+  }
+
   broadcastEvent('security', { protectTv: sec.protectTv, privacyLocked: sec.privacyLocked });
   res.json({
     pinEnabled: Boolean(sec.pinHash),
@@ -460,9 +563,62 @@ app.patch('/api/security', requireStudioAuth, asyncHandler(async (req, res) => {
   });
 }));
 
-// Protected uploaded media route (streams from local disk or private Vercel Blob)
+// Protected uploaded media route
 app.get('/uploads/:filename', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
   await storageAdapter.streamMedia(req.params.filename, res);
+}));
+
+// ========================
+// MULTI-TV MANAGEMENT APIs
+// ========================
+app.post('/api/tvs', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const state = await readState();
+  const existingIds = getOrderedTvIds(state.tvs);
+
+  let tvId = req.body?.id ? resolveTvId(req.body.id) : '';
+  if (!tvId) {
+    let n = existingIds.length + 1;
+    while (state.tvs[`tv-${n}`]) n += 1;
+    tvId = `tv-${n}`;
+  }
+  if (state.tvs[tvId]) {
+    return res.status(400).json({ error: `TV "${tvId}" already exists.` });
+  }
+
+  state.tvs[tvId] = createDefaultTv(tvId, rawName || tvId.toUpperCase().replace('-', ' '));
+  const saved = await writeState(state);
+  broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+
+  res.status(201).json({
+    tv: saved.tvs[tvId],
+    tvsSummary: buildTvsSummary(saved),
+    version: saved.version
+  });
+}));
+
+app.patch('/api/tvs/:tvId', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const tvId = resolveTvId(req.params.tvId);
+  const state = await readState();
+  if (!state.tvs[tvId]) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
+  if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+    state.tvs[tvId].name = req.body.name.trim().slice(0, 48);
+  }
+  if (typeof req.body?.privacyLocked === 'boolean') {
+    state.tvs[tvId].privacyLocked = req.body.privacyLocked;
+  }
+
+  const saved = await writeState(state);
+  broadcastEvent('state', { version: saved.version, tvs: saved.tvs });
+  res.json({
+    tv: saved.tvs[tvId],
+    tvsSummary: buildTvsSummary(saved),
+    version: saved.version
+  });
 }));
 
 // ========================
@@ -495,36 +651,51 @@ app.get('/api/events', requireTvOrStudioAuth, (req, res) => {
 
 app.get('/api/state', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const tvId = resolveTvId(req.query.tvId);
   const [state, sec, authed] = await Promise.all([
     readState(),
     readSecurityConfig(),
     isAuthenticated(req)
   ]);
+
+  const tv = state.tvs[tvId] || createDefaultTv(tvId);
   res.json({
-    ...state,
-    privacyLocked: sec.privacyLocked,
+    version: state.version,
+    updatedAt: state.updatedAt,
+    tv,
+    privacyLocked: Boolean(sec.privacyLocked || tv.privacyLocked),
+    globalPrivacyLocked: sec.privacyLocked,
     protectTv: sec.protectTv,
     storageMode: storageAdapter.getStorageMode(),
+    tvsSummary: authed ? buildTvsSummary(state) : undefined,
     networkUrls: authed ? getNetworkUrls() : []
   });
 }));
 
-// Lightweight cross-instance sync endpoint (used for serverless live sync)
 app.get('/api/sync', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const [state, sec] = await Promise.all([readState(), readSecurityConfig()]);
+  const tvId = resolveTvId(req.query.tvId);
+  const [state, sec, authed] = await Promise.all([
+    readState(),
+    readSecurityConfig(),
+    isAuthenticated(req)
+  ]);
+
   const sinceVersion = Number(req.query.version || 0);
   const sinceSec = String(req.query.secAt || '');
   const stateChanged = state.version !== sinceVersion;
   const secChanged = sec.updatedAt !== sinceSec;
+  const tv = state.tvs[tvId] || createDefaultTv(tvId);
 
   res.json({
     changed: stateChanged || secChanged,
     version: state.version,
     secAt: sec.updatedAt,
-    privacyLocked: sec.privacyLocked,
+    privacyLocked: Boolean(sec.privacyLocked || tv.privacyLocked),
+    globalPrivacyLocked: sec.privacyLocked,
     protectTv: sec.protectTv,
-    state: stateChanged ? state : undefined
+    tv: stateChanged ? tv : undefined,
+    tvsSummary: authed && stateChanged ? buildTvsSummary(state) : undefined
   });
 }));
 
@@ -544,6 +715,24 @@ const upload = multer({
     }
   }
 });
+
+function parseTargetTvIds(rawTvIds, fallbackTvId, state) {
+  let ids = [];
+  if (Array.isArray(rawTvIds)) {
+    ids = rawTvIds.map(resolveTvId);
+  } else if (typeof rawTvIds === 'string' && rawTvIds.trim()) {
+    try {
+      const parsed = JSON.parse(rawTvIds);
+      if (Array.isArray(parsed)) ids = parsed.map(resolveTvId);
+    } catch {
+      ids = rawTvIds.split(',').map(resolveTvId);
+    }
+  }
+  if (ids.length === 0) {
+    ids = [resolveTvId(fallbackTvId)];
+  }
+  return [...new Set(ids)].filter((id) => Boolean(state.tvs[id]));
+}
 
 app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -574,49 +763,71 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
   const duration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 120 ? durationVal : null;
   const showNow = req.body.showNow === 'true' || req.body.showNow === true;
 
-  const createdSlides = [];
+  const state = await readState();
+  const targetTvIds = parseTargetTvIds(req.body.tvIds, req.body.tvId, state);
+  if (targetTvIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one valid TV.' });
+  }
+
+  const savedFiles = [];
   for (const file of files) {
     const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
     const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.jpg';
     const uniqueName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`;
     await storageAdapter.saveMedia(uniqueName, file.buffer, file.mimetype);
-
-    createdSlides.push({
-      id: crypto.randomUUID(),
-      type: detectMediaType(uniqueName, file.mimetype),
+    savedFiles.push({
       url: `/uploads/${uniqueName}`,
-      originalName: path.basename(file.originalname || uniqueName),
+      type: detectMediaType(uniqueName, file.mimetype),
+      originalName: path.basename(file.originalname || uniqueName)
+    });
+  }
+
+  const activeTvId = resolveTvId(req.body.tvId || targetTvIds[0]);
+  let createdForActive = [];
+
+  for (const tid of targetTvIds) {
+    const createdForTv = savedFiles.map((f) => ({
+      id: crypto.randomUUID(),
+      type: f.type,
+      url: f.url,
+      originalName: f.originalName,
       text,
       textStyle: sanitizeTextStyle(parsedStyle),
       duration,
       active: true,
       createdAt: new Date().toISOString()
-    });
+    }));
+
+    state.tvs[tid].slides.push(...createdForTv);
+    if (showNow && createdForTv.length > 0) {
+      state.tvs[tid].lastCommand = {
+        id: crypto.randomUUID(),
+        action: 'jump',
+        slideId: createdForTv[0].id,
+        at: new Date().toISOString()
+      };
+      broadcastEvent('control', { tvId: tid, action: 'jump', slideId: createdForTv[0].id });
+    }
+    if (tid === activeTvId) {
+      createdForActive = createdForTv;
+    }
   }
 
-  const state = await readState();
-  state.slides.push(...createdSlides);
-  if (showNow && createdSlides.length > 0) {
-    state.lastCommand = {
-      id: crypto.randomUUID(),
-      action: 'jump',
-      slideId: createdSlides[0].id,
-      at: new Date().toISOString()
-    };
-  }
   const savedState = await writeState(state);
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
 
-  broadcastEvent('state', savedState);
-  if (showNow && createdSlides.length > 0) {
-    broadcastEvent('control', { action: 'jump', slideId: createdSlides[0].id });
-  }
-
-  res.status(201).json({ slides: createdSlides, state: savedState });
+  res.status(201).json({
+    slides: createdForActive,
+    targetTvIds,
+    version: savedState.version,
+    tv: savedState.tvs[activeTvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { url, type, text, textStyle, duration, showNow } = req.body || {};
+  const { url, type, text, textStyle, duration, showNow, tvId, tvIds } = req.body || {};
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 1000) : '';
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
 
@@ -636,48 +847,71 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
   const durationVal = duration ? Number(duration) : null;
   const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 120 ? durationVal : null;
 
-  const slide = {
-    id: crypto.randomUUID(),
-    type: isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)),
-    url: isTextSlide ? null : cleanUrl,
-    originalName: isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL',
-    text: cleanText,
-    textStyle: sanitizeTextStyle(textStyle || (isTextSlide ? { position: 'center', size: 'large' } : {})),
-    duration: validDuration,
-    active: true,
-    createdAt: new Date().toISOString()
-  };
-
   const state = await readState();
-  state.slides.push(slide);
-  if (showNow) {
-    state.lastCommand = {
+  const targetTvIds = parseTargetTvIds(tvIds, tvId, state);
+  if (targetTvIds.length === 0) {
+    return res.status(400).json({ error: 'Select at least one valid TV.' });
+  }
+
+  const activeTvId = resolveTvId(tvId || targetTvIds[0]);
+  let createdSlide = null;
+
+  for (const tid of targetTvIds) {
+    const slide = {
       id: crypto.randomUUID(),
-      action: 'jump',
-      slideId: slide.id,
-      at: new Date().toISOString()
+      type: isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)),
+      url: isTextSlide ? null : cleanUrl,
+      originalName: isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL',
+      text: cleanText,
+      textStyle: sanitizeTextStyle(textStyle || (isTextSlide ? { position: 'center', size: 'large' } : {})),
+      duration: validDuration,
+      active: true,
+      createdAt: new Date().toISOString()
     };
+
+    state.tvs[tid].slides.push(slide);
+    if (showNow) {
+      state.tvs[tid].lastCommand = {
+        id: crypto.randomUUID(),
+        action: 'jump',
+        slideId: slide.id,
+        at: new Date().toISOString()
+      };
+      broadcastEvent('control', { tvId: tid, action: 'jump', slideId: slide.id });
+    }
+    if (tid === activeTvId) {
+      createdSlide = slide;
+    }
   }
+
   const savedState = await writeState(state);
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
 
-  broadcastEvent('state', savedState);
-  if (showNow) {
-    broadcastEvent('control', { action: 'jump', slideId: slide.id });
-  }
-
-  res.status(201).json({ slide, state: savedState });
+  res.status(201).json({
+    slide: createdSlide,
+    targetTvIds,
+    version: savedState.version,
+    tv: savedState.tvs[activeTvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const { id } = req.params;
+  const tvId = resolveTvId(req.body?.tvId || req.query.tvId);
   const state = await readState();
-  const idx = state.slides.findIndex((s) => s.id === id);
+  const tv = state.tvs[tvId];
+  if (!tv) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
+
+  const idx = tv.slides.findIndex((s) => s.id === id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Slide not found.' });
   }
 
-  const current = state.slides[idx];
+  const current = tv.slides[idx];
   const updates = req.body || {};
 
   if (typeof updates.text === 'string') {
@@ -694,22 +928,33 @@ app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =>
     current.active = updates.active;
   }
 
-  state.slides[idx] = current;
+  tv.slides[idx] = current;
   const savedState = await writeState(state);
-  broadcastEvent('state', savedState);
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
 
-  res.json({ slide: current, state: savedState });
+  res.json({
+    slide: current,
+    version: savedState.version,
+    tv: savedState.tvs[tvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.post('/api/slides/reorder', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { orderedIds } = req.body || {};
+  const { orderedIds, tvId: rawTvId } = req.body || {};
+  const tvId = resolveTvId(rawTvId);
   if (!Array.isArray(orderedIds)) {
     return res.status(400).json({ error: 'orderedIds must be an array.' });
   }
 
   const state = await readState();
-  const map = new Map(state.slides.map((s) => [s.id, s]));
+  const tv = state.tvs[tvId];
+  if (!tv) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
+
+  const map = new Map(tv.slides.map((s) => [s.id, s]));
   const reordered = [];
 
   for (const id of orderedIds) {
@@ -722,78 +967,107 @@ app.post('/api/slides/reorder', requireStudioAuth, asyncHandler(async (req, res)
     reordered.push(remaining);
   }
 
-  state.slides = reordered;
+  tv.slides = reordered;
   const savedState = await writeState(state);
-  broadcastEvent('state', savedState);
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
 
-  res.json({ state: savedState });
+  res.json({
+    version: savedState.version,
+    tv: savedState.tvs[tvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.delete('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const { id } = req.params;
+  const tvId = resolveTvId(req.query.tvId || req.body?.tvId);
   const state = await readState();
-  const idx = state.slides.findIndex((s) => s.id === id);
+  const tv = state.tvs[tvId];
+  if (!tv) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
+
+  const idx = tv.slides.findIndex((s) => s.id === id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Slide not found.' });
   }
 
-  const [removed] = state.slides.splice(idx, 1);
+  const [removed] = tv.slides.splice(idx, 1);
   const savedState = await writeState(state);
 
   if (removed.url && removed.url.startsWith('/uploads/')) {
-    const stillReferenced = savedState.slides.some((s) => s.url === removed.url);
-    if (!stillReferenced) {
+    if (!isMediaReferencedAnywhere(savedState, removed.url)) {
       await storageAdapter.deleteMedia(path.basename(removed.url));
     }
   }
 
-  broadcastEvent('state', savedState);
-  res.json({ removedId: id, state: savedState });
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
+  res.json({
+    removedId: id,
+    version: savedState.version,
+    tv: savedState.tvs[tvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.patch('/api/settings', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const state = await readState();
   const body = req.body || {};
+  const tvId = resolveTvId(body.tvId);
+  const state = await readState();
+  const tv = state.tvs[tvId];
+  if (!tv) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
 
   if (body.duration !== undefined) {
     const d = Number(body.duration);
     if (Number.isFinite(d) && d >= 2 && d <= 120) {
-      state.settings.duration = d;
+      tv.settings.duration = d;
     }
   }
   if (['fade', 'slide', 'zoom', 'none'].includes(body.transition)) {
-    state.settings.transition = body.transition;
+    tv.settings.transition = body.transition;
   }
   if (['contain', 'cover'].includes(body.fit)) {
-    state.settings.fit = body.fit;
+    tv.settings.fit = body.fit;
   }
   if (typeof body.showClock === 'boolean') {
-    state.settings.showClock = body.showClock;
+    tv.settings.showClock = body.showClock;
   }
   if (typeof body.showProgress === 'boolean') {
-    state.settings.showProgress = body.showProgress;
+    tv.settings.showProgress = body.showProgress;
   }
   if (typeof body.loop === 'boolean') {
-    state.settings.loop = body.loop;
+    tv.settings.loop = body.loop;
   }
 
   const savedState = await writeState(state);
-  broadcastEvent('state', savedState);
-  res.json({ settings: savedState.settings, state: savedState });
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
+  res.json({
+    settings: savedState.tvs[tvId].settings,
+    version: savedState.version,
+    tv: savedState.tvs[tvId],
+    tvsSummary: buildTvsSummary(savedState)
+  });
 }));
 
 app.post('/api/tv/control', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { action, slideId } = req.body || {};
+  const { action, slideId, tvId: rawTvId } = req.body || {};
+  const tvId = resolveTvId(rawTvId);
   const allowed = ['next', 'prev', 'pause', 'play', 'jump', 'reload'];
   if (!allowed.includes(action)) {
     return res.status(400).json({ error: 'Invalid TV control action.' });
   }
 
   const state = await readState();
-  state.lastCommand = {
+  if (!state.tvs[tvId]) {
+    return res.status(404).json({ error: 'TV not found.' });
+  }
+
+  state.tvs[tvId].lastCommand = {
     id: crypto.randomUUID(),
     action,
     slideId: slideId || null,
@@ -801,70 +1075,84 @@ app.post('/api/tv/control', requireStudioAuth, asyncHandler(async (req, res) => 
   };
   await writeState(state);
 
-  broadcastEvent('control', { action, slideId: slideId || null });
+  broadcastEvent('control', { tvId, action, slideId: slideId || null });
   res.json({ ok: true });
 }));
 
 app.get('/api/backup', requireStudioAuth, asyncHandler(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const state = await readState();
-  const filename = `tv-slideshow-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const filename = `tv-fleet-backup-${new Date().toISOString().slice(0, 10)}.json`;
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.json({
     exportedAt: new Date().toISOString(),
-    version: 1,
-    settings: state.settings,
-    slides: state.slides
+    version: 2,
+    tvs: state.tvs
   });
 }));
 
 app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const body = req.body || {};
-  if (!Array.isArray(body.slides)) {
-    return res.status(400).json({ error: 'Invalid backup file format (slides array missing).' });
-  }
-
   const current = await readState();
-  const existingIds = new Set(current.slides.map((s) => s.id));
   let added = 0;
 
-  for (const s of body.slides) {
-    if (!s || typeof s !== 'object') continue;
-    const id = typeof s.id === 'string' && s.id ? s.id : crypto.randomUUID();
-    if (existingIds.has(id)) continue;
+  async function restoreSlidesIntoTv(tvObj, slidesArr) {
+    const existingIds = new Set(tvObj.slides.map((s) => s.id));
+    for (const s of slidesArr) {
+      if (!s || typeof s !== 'object') continue;
+      const id = typeof s.id === 'string' && s.id ? s.id : crypto.randomUUID();
+      if (existingIds.has(id)) continue;
 
-    let validUrl = null;
-    if (s.type !== 'text' && typeof s.url === 'string') {
-      if (s.url.startsWith('/uploads/')) {
-        const exists = await storageAdapter.mediaExists(path.basename(s.url));
-        if (!exists) continue;
-        validUrl = `/uploads/${path.basename(s.url)}`;
-      } else if (isValidHttpUrl(s.url)) {
-        validUrl = s.url;
-      } else {
-        continue;
+      let validUrl = null;
+      if (s.type !== 'text' && typeof s.url === 'string') {
+        if (s.url.startsWith('/uploads/')) {
+          const exists = await storageAdapter.mediaExists(path.basename(s.url));
+          if (!exists) continue;
+          validUrl = `/uploads/${path.basename(s.url)}`;
+        } else if (isValidHttpUrl(s.url)) {
+          validUrl = s.url;
+        } else {
+          continue;
+        }
+      }
+
+      tvObj.slides.push({
+        id,
+        type: ['image', 'gif', 'text'].includes(s.type) ? s.type : 'image',
+        url: validUrl,
+        originalName: typeof s.originalName === 'string' ? s.originalName : 'Restored Slide',
+        text: typeof s.text === 'string' ? s.text.slice(0, 1000) : '',
+        textStyle: sanitizeTextStyle(s.textStyle || {}),
+        duration: Number.isFinite(Number(s.duration)) ? Number(s.duration) : null,
+        active: s.active !== false,
+        createdAt: s.createdAt || new Date().toISOString()
+      });
+      existingIds.add(id);
+      added += 1;
+    }
+  }
+
+  if (body.tvs && typeof body.tvs === 'object') {
+    for (const [rawId, rawTv] of Object.entries(body.tvs)) {
+      const tid = resolveTvId(rawId);
+      if (!current.tvs[tid]) {
+        current.tvs[tid] = createDefaultTv(tid, rawTv?.name);
+      }
+      if (Array.isArray(rawTv?.slides)) {
+        await restoreSlidesIntoTv(current.tvs[tid], rawTv.slides);
       }
     }
-
-    current.slides.push({
-      id,
-      type: ['image', 'gif', 'text'].includes(s.type) ? s.type : 'image',
-      url: validUrl,
-      originalName: typeof s.originalName === 'string' ? s.originalName : 'Restored Slide',
-      text: typeof s.text === 'string' ? s.text.slice(0, 1000) : '',
-      textStyle: sanitizeTextStyle(s.textStyle || {}),
-      duration: Number.isFinite(Number(s.duration)) ? Number(s.duration) : null,
-      active: s.active !== false,
-      createdAt: s.createdAt || new Date().toISOString()
-    });
-    existingIds.add(id);
-    added += 1;
+  } else if (Array.isArray(body.slides)) {
+    const tid = resolveTvId(req.query.tvId || 'tv-1');
+    await restoreSlidesIntoTv(current.tvs[tid], body.slides);
+  } else {
+    return res.status(400).json({ error: 'Invalid backup file format.' });
   }
 
   const savedState = await writeState(current);
-  broadcastEvent('state', savedState);
-  res.json({ ok: true, added, state: savedState });
+  broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
+  res.json({ ok: true, added, version: savedState.version, tvsSummary: buildTvsSummary(savedState) });
 }));
 
 app.use((err, _req, res, _next) => {
@@ -884,10 +1172,10 @@ if (require.main === module && !process.env.VERCEL) {
   Promise.all([readSecurityConfig(), readState()])
     .then(() => {
       app.listen(PORT, '0.0.0.0', () => {
-        console.log('\nTV Slideshow Server running (Secure & Durable Mode)!');
+        console.log('\nMulti-TV Slideshow Server running (10 TVs + /admin)!');
         for (const url of getNetworkUrls()) {
-          console.log(`  Studio / Upload: ${url}`);
-          console.log(`  TV Slideshow:    ${url}/tv`);
+          console.log(`  Admin Panel:     ${url}/admin`);
+          console.log(`  TV 1 .. TV 10:   ${url}/tv/1  ...  ${url}/tv/10`);
         }
         console.log('');
       });

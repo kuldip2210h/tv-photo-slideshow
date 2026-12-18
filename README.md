@@ -1,20 +1,15 @@
-# TV Slideshow Studio
+# Multi-TV Slideshow Studio
 
-Upload **JPG / PNG / WebP photos**, send **animated GIFs**, write **custom text** (on photos/GIFs or as standalone text slides), and run a **continuous fullscreen TV slideshow** with live updates.
+Manage **10+ independent TV screens** from one secure **`/admin`** panel. Upload **JPG / PNG / WebP photos**, send **animated GIFs**, and write **custom text** separately for TV 1, TV 2, ..., TV 10 — with no Studio/Admin button visible on the TV screens.
 
-## Features
-- **Upload Photos & GIFs**: Drag & drop or select single/multiple JPG, PNG, GIF, and WebP files.
-- **Send by URL**: Paste a direct GIF or JPG/PNG URL to add it to the slideshow.
-- **Write Text**: Add custom text overlays on any photo or GIF (choose position, size, color, and backdrop style), or create dedicated gradient **Text Slides**.
-- **Continuous TV Slideshow (`/tv`)**: Infinite auto-playing loop with Smooth Fade, Slide, or Zoom (Ken Burns) transitions, optional clock, progress bar, and keyboard/touch controls.
-- **Live Sync Across Devices**: Open `/` on your phone/laptop and `/tv` on your TV or monitor on the same Wi-Fi — new photos, GIFs, and text appear live without refreshing.
+## Routes
+- **Admin Panel:** `/admin` (manage all 10 TVs, upload JPGs/GIFs, write text, set PIN, privacy lock, backup/restore)
+- **TV Screens (1–10):** `/tv/1`, `/tv/2`, ..., `/tv/10` (clean continuous slideshow display with no Studio/Admin button)
+- **Default Screen (`/`):** Shows TV 1 display
 
-## How to Run
+## How to Run Locally
 ```bash
 npm install
 npm start
 ```
-
-Then open in your browser:
-- **Studio (Upload / Send / Edit Text):** `http://localhost:3000`
-- **TV Slideshow (Continuous Fullscreen Display):** `http://localhost:3000/tv`
+Open `/admin` in your browser to manage TVs, and open `/tv/1` .. `/tv/10` on each TV screen.

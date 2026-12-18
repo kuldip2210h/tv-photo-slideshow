@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TV Slideshow Studio — Upload Photos, GIFs & Text</title>
+  <title>TV Fleet Admin Panel — Manage 10 TVs</title>
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
@@ -11,8 +11,8 @@
     <div class="brand">
       <div class="brand-icon">📺</div>
       <div>
-        <h1>TV Slideshow Studio</h1>
-        <p>Upload JPGs, send GIFs, add text &amp; stream continuously to TV</p>
+        <h1>Multi-TV Admin Panel</h1>
+        <p>Manage TV 1 to TV 10 separately — upload JPGs, send GIFs &amp; write text</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -20,20 +20,40 @@
         <span class="status-dot"></span>
         <span id="connectionText">Live Sync Ready</span>
       </span>
-      <button class="btn btn-sm" id="privacyLockBtn" title="Hide TV photos instantly">🔒 Privacy Lock: OFF</button>
-      <button class="btn btn-sm" id="logoutBtn" hidden>🚪 Lock Studio</button>
-      <a class="btn btn-accent" href="/tv" target="_blank" rel="noopener">
-        ▶ Open TV Slideshow
+      <button class="btn btn-sm" id="tvPrivacyBtn" title="Hide photos on selected TV">🔒 This TV Lock: OFF</button>
+      <button class="btn btn-sm" id="privacyLockBtn" title="Hide photos on ALL TVs">🔒 Lock All TVs: OFF</button>
+      <button class="btn btn-sm" id="logoutBtn" hidden>🚪 Lock Admin</button>
+      <a class="btn btn-accent" id="openCurrentTvLink" href="/tv/1" target="_blank" rel="noopener">
+        ▶ Open TV 1
       </a>
     </div>
   </header>
+
+  <!-- 10-TV Switcher & Fleet Links -->
+  <section class="tv-fleet-section">
+    <div class="tv-fleet-card">
+      <div class="tv-fleet-header">
+        <div>
+          <strong style="font-size:0.98rem;" id="activeTvTitle">Selected: TV 1</strong>
+          <span style="font-size:0.8rem; color:var(--muted); margin-left:8px;" id="activeTvUrlPreview">/tv/1</span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button class="btn btn-sm" id="copyTvUrlBtn" type="button">🔗 Copy Selected TV Link</button>
+          <button class="btn btn-sm btn-accent" id="allTvLinksBtn" type="button">📋 All TV Links (1–10)</button>
+          <button class="btn btn-sm" id="renameTvBtn" type="button">✏️ Rename TV</button>
+          <button class="btn btn-sm" id="addTvBtn" type="button">➕ Add TV</button>
+        </div>
+      </div>
+      <div class="tv-fleet-grid" id="tvFleetGrid"></div>
+    </div>
+  </section>
 
   <main class="studio-layout">
     <!-- Left Column: Upload / Send Media & Text Editor -->
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Send to Slideshow</h2>
+          <h2 class="card-title" id="composerHeading">Send to TV 1</h2>
           <p class="card-subtitle">Upload photos/GIFs, send URLs, or write custom text</p>
         </div>
       </div>
@@ -49,7 +69,7 @@
         <div class="dropzone" id="dropzone">
           <div class="dropzone-icon">🖼️</div>
           <strong>Drop JPG, PNG, GIF, or WebP files here</strong>
-          <span>or click to choose single/multiple files (up to 50MB each)</span>
+          <span>or click to choose single/multiple files</span>
           <input type="file" id="fileInput" accept=".jpg,.jpeg,.png,.gif,.webp,.bmp,.avif,image/*" multiple hidden />
         </div>
         <div class="selected-files" id="selectedFiles"></div>
@@ -135,6 +155,18 @@
         </div>
       </div>
 
+      <!-- Target TVs Multi-Select -->
+      <div class="target-tvs-box">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span class="form-label" style="margin:0;">Target TVs to Send To:</span>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-sm" id="selectOnlyCurrentTvBtn" type="button">Only Current TV</button>
+            <button class="btn btn-sm" id="selectAllTvsBtn" type="button">Select All TVs</button>
+          </div>
+        </div>
+        <div class="target-tv-checks" id="targetTvChecks"></div>
+      </div>
+
       <label class="checkbox-row">
         <input type="checkbox" id="showNowCheckbox" checked />
         <span>Show immediately on TV right after sending</span>
@@ -145,26 +177,26 @@
 
       <div style="margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap;">
         <button class="btn btn-primary" id="submitSlideBtn" style="flex: 1;">
-          🚀 Add &amp; Send to Slideshow
+          🚀 Add &amp; Send to Selected TV(s)
         </button>
         <button class="btn" id="clearComposerBtn" type="button">Clear</button>
       </div>
     </section>
 
-    <!-- Right Column: TV Remote, Playlist & Slideshow Settings -->
+    <!-- Right Column: Selected TV Remote, Playlist, Settings & Security -->
     <div class="stack">
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">TV Slideshow Controls &amp; Playlist</h2>
+            <h2 class="card-title" id="playlistHeading">TV 1 Playlist &amp; Remote</h2>
             <p class="card-subtitle" id="slideCountLabel">0 slides in loop</p>
           </div>
-          <a class="btn btn-sm btn-accent" href="/tv" target="_blank" rel="noopener">Launch TV ↗</a>
+          <a class="btn btn-sm btn-accent" id="launchTvPlaylistLink" href="/tv/1" target="_blank" rel="noopener">Launch TV ↗</a>
         </div>
 
         <div class="remote-bar">
           <button class="btn btn-sm" data-tv-action="prev">⏮ Prev</button>
-          <button class="btn btn-sm" data-tv-action="play">▶ Play</button>
+          <button class="btn btn-sm btn-primary" data-tv-action="play">▶ Play</button>
           <button class="btn btn-sm" data-tv-action="pause">⏸ Pause</button>
           <button class="btn btn-sm" data-tv-action="next">⏭ Next</button>
           <button class="btn btn-sm" data-tv-action="reload">🔄 Sync TV</button>
@@ -173,7 +205,7 @@
         <div class="playlist" id="playlistContainer"></div>
 
         <div class="network-box" id="networkBox">
-          <strong>Open from Phone / Smart TV on same Wi-Fi:</strong>
+          <strong>Selected TV Direct Link:</strong>
           <div id="networkLinks">Loading URLs...</div>
         </div>
       </section>
@@ -181,8 +213,8 @@
       <section class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">Continuous Slideshow Settings</h2>
-            <p class="card-subtitle">Controls how the TV screen loops continuously</p>
+            <h2 class="card-title" id="settingsHeading">TV 1 Slideshow Settings</h2>
+            <p class="card-subtitle">Controls continuous loop for the selected TV</p>
           </div>
         </div>
 
@@ -227,7 +259,7 @@
         </div>
 
         <div style="margin-top: 14px;">
-          <button class="btn btn-primary" id="saveSettingsBtn">💾 Save Slideshow Settings</button>
+          <button class="btn btn-primary" id="saveSettingsBtn">💾 Save TV Settings</button>
         </div>
       </section>
 
@@ -235,14 +267,14 @@
         <div class="card-header">
           <div>
             <h2 class="card-title">Security, Privacy &amp; Data Backup</h2>
-            <p class="card-subtitle">PIN lock, private local storage &amp; zero data loss protection</p>
+            <p class="card-subtitle">PIN lock, private storage &amp; full multi-TV backup</p>
           </div>
           <span class="badge" id="pinStatusBadge">No PIN</span>
         </div>
 
         <div class="form-row">
           <div>
-            <label class="form-label" for="newPinInput">Set / Change Security PIN (4+ chars)</label>
+            <label class="form-label" for="newPinInput">Set / Change Admin PIN (4+ chars)</label>
             <input type="password" class="input" id="newPinInput" placeholder="Enter new PIN (e.g. 1234)" autocomplete="new-password" />
           </div>
           <div style="display:flex; align-items:flex-end;">
@@ -252,7 +284,7 @@
 
         <label class="checkbox-row">
           <input type="checkbox" id="protectTvCheckbox" checked />
-          <span>Require PIN on TV Display &amp; Photo files too (Maximum Privacy)</span>
+          <span>Require PIN on TV Displays &amp; Photo files too (Maximum Privacy)</span>
         </label>
 
         <div id="disablePinRow" style="margin-top: 12px; display: none; gap: 8px; flex-wrap: wrap;">
@@ -261,7 +293,7 @@
         </div>
 
         <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
-          <a class="btn btn-sm" href="/api/backup" id="downloadBackupBtn">⬇️ Download Backup</a>
+          <a class="btn btn-sm" href="/api/backup" id="downloadBackupBtn">⬇️ Download All TVs Backup</a>
           <button class="btn btn-sm" id="restoreBackupBtn" type="button">⬆️ Restore Backup</button>
           <input type="file" id="restoreFileInput" accept=".json,application/json" hidden />
           <span style="font-size: 0.78rem; color: var(--muted);">Auto-backup &amp; atomic save active</span>
@@ -269,18 +301,6 @@
       </section>
     </div>
   </main>
-
-  <!-- Studio PIN Unlock Overlay -->
-  <div class="lock-overlay" id="studioLockOverlay">
-    <div class="lock-card">
-      <div class="lock-icon">🔐</div>
-      <h2>Studio Locked</h2>
-      <p>Enter your Security PIN to upload, edit, or view private photos.</p>
-      <input type="password" class="input" id="unlockPinInput" placeholder="Enter PIN" autocomplete="current-password" />
-      <button class="btn btn-primary" id="unlockPinBtn" style="width:100%; margin-top:12px;">Unlock Studio</button>
-      <div class="lock-error" id="unlockError"></div>
-    </div>
-  </div>
 
   <!-- Edit Existing Slide Text Modal -->
   <div class="modal-backdrop" id="editModal">
@@ -335,6 +355,32 @@
         <button class="btn" id="cancelEditBtn">Cancel</button>
         <button class="btn btn-primary" id="saveEditBtn">Save Changes</button>
       </div>
+    </div>
+  </div>
+
+  <!-- All 10 TV Links Modal -->
+  <div class="modal-backdrop" id="linksModal">
+    <div class="modal" style="max-width: 620px;">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">All TV Display Links</h3>
+          <p class="card-subtitle">Open each unique link on its matching TV screen (no Studio button shown on TVs)</p>
+        </div>
+        <button class="btn btn-sm" id="closeLinksModal">✕</button>
+      </div>
+      <div class="tv-links-list" id="tvLinksList"></div>
+    </div>
+  </div>
+
+  <!-- Admin PIN Unlock Overlay -->
+  <div class="lock-overlay" id="studioLockOverlay">
+    <div class="lock-card">
+      <div class="lock-icon">🔐</div>
+      <h2>Admin Panel Locked</h2>
+      <p>Enter your Security PIN to manage your 10 TVs.</p>
+      <input type="password" class="input" id="unlockPinInput" placeholder="Enter PIN" autocomplete="current-password" />
+      <button class="btn btn-primary" id="unlockPinBtn" style="width:100%; margin-top:12px;">Unlock Admin Panel</button>
+      <div class="lock-error" id="unlockError"></div>
     </div>
   </div>
 

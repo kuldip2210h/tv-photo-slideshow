@@ -5,12 +5,38 @@ const clockDate = document.getElementById('clockDate');
 const tvProgressWrap = document.getElementById('tvProgressWrap');
 const tvProgressBar = document.getElementById('tvProgressBar');
 const tvCounter = document.getElementById('tvCounter');
+const tvNameBadge = document.getElementById('tvNameBadge');
 const btnPrev = document.getElementById('btnPrev');
 const btnPlayPause = document.getElementById('btnPlayPause');
 const btnNext = document.getElementById('btnNext');
 const btnFullscreen = document.getElementById('btnFullscreen');
 
+const tvPrivacyCurtain = document.getElementById('tvPrivacyCurtain');
+const tvLockOverlay = document.getElementById('tvLockOverlay');
+const tvPinInput = document.getElementById('tvPinInput');
+const tvUnlockBtn = document.getElementById('tvUnlockBtn');
+const tvLockError = document.getElementById('tvLockError');
+
+function detectTvId() {
+  const params = new URLSearchParams(window.location.search);
+  const queryId = params.get('tvId') || params.get('id');
+  if (queryId) return normalizeClientTvId(queryId);
+
+  const match = /^\/tv\/([^/]+)\/?$/i.exec(window.location.pathname);
+  if (match && match[1]) return normalizeClientTvId(match[1]);
+  return 'tv-1';
+}
+
+function normalizeClientTvId(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (/^\d{1,3}$/.test(clean)) return `tv-${Number(clean)}`;
+  return clean.replace(/[^a-z0-9-_]/g, '') || 'tv-1';
+}
+
+const currentTvId = detectTvId();
+
 const player = {
+  tvName: currentTvId.toUpperCase().replace('-', ' '),
   settings: {
     duration: 6,
     transition: 'fade',
@@ -89,6 +115,8 @@ function applyStageSettings() {
   tvStage.className = `tv-stage transition-${player.settings.transition || 'fade'}`;
   tvClock.hidden = player.settings.showClock === false;
   tvProgressWrap.style.display = player.settings.showProgress === false ? 'none' : 'block';
+  tvNameBadge.textContent = player.tvName;
+  document.title = `${player.tvName} — Slideshow`;
 }
 
 function renderEmptyState() {
@@ -96,7 +124,7 @@ function renderEmptyState() {
   const layer = buildSlideElement({
     id: 'empty',
     type: 'text',
-    text: 'No active slides.\nOpen Studio (/) to upload JPG photos, send GIFs, or add text.',
+    text: `${player.tvName}\nNo active slides yet.`,
     textStyle: {
       position: 'center',
       size: 'medium',
@@ -132,7 +160,6 @@ function showSlideAt(index) {
   const nextLayer = buildSlideElement(slide);
   tvStage.appendChild(nextLayer);
 
-  // Trigger reflow so CSS transitions animate cleanly
   void nextLayer.offsetWidth;
   nextLayer.classList.add('active');
 
@@ -189,7 +216,6 @@ function tick(now) {
 
     if (elapsed >= player.currentDurationMs) {
       if (activeSlides.length === 1) {
-        // Keep progress smooth for single slide without flickering
         player.slideStartTime = now;
       } else {
         nextSlide();
@@ -199,12 +225,15 @@ function tick(now) {
   player.rafId = requestAnimationFrame(tick);
 }
 
-function applyState(nextState, preserveCurrent = true) {
+function applyTvData(tvObj, preserveCurrent = true) {
+  if (!tvObj) return;
   const prevSlides = getActiveSlides();
   const prevCurrentId = prevSlides[player.currentIndex]?.id;
+  const prevFit = player.settings.fit;
 
-  player.settings = { ...player.settings, ...(nextState.settings || {}) };
-  player.slides = Array.isArray(nextState.slides) ? nextState.slides : [];
+  player.tvName = tvObj.name || player.tvName;
+  player.settings = { ...player.settings, ...(tvObj.settings || {}) };
+  player.slides = Array.isArray(tvObj.slides) ? tvObj.slides : [];
   applyStageSettings();
 
   const activeSlides = getActiveSlides();
@@ -220,7 +249,7 @@ function applyState(nextState, preserveCurrent = true) {
       const nextSig = JSON.stringify(activeSlides[sameIdx]);
       player.currentIndex = sameIdx;
       tvCounter.textContent = `${sameIdx + 1} / ${activeSlides.length}`;
-      if (prevSig !== nextSig) {
+      if (prevSig !== nextSig || prevFit !== player.settings.fit) {
         showSlideAt(sameIdx);
       }
       return;
@@ -232,6 +261,8 @@ function applyState(nextState, preserveCurrent = true) {
 
 function handleControl(cmd) {
   if (!cmd || !cmd.action) return;
+  if (cmd.tvId && cmd.tvId !== currentTvId) return;
+
   switch (cmd.action) {
     case 'next':
       nextSlide();
@@ -259,27 +290,8 @@ function handleControl(cmd) {
   }
 }
 
-const tvPrivacyCurtain = document.getElementById('tvPrivacyCurtain');
-const tvLockOverlay = document.getElementById('tvLockOverlay');
-const tvPinInput = document.getElementById('tvPinInput');
-const tvUnlockBtn = document.getElementById('tvUnlockBtn');
-const tvLockError = document.getElementById('tvLockError');
-
 function updatePrivacyCurtain(locked) {
   tvPrivacyCurtain.classList.toggle('open', Boolean(locked));
-}
-
-async function loadState() {
-  const res = await fetch('/api/state');
-  if (res.status === 401) {
-    tvLockOverlay.classList.add('open');
-    return false;
-  }
-  const data = await res.json();
-  updatePrivacyCurtain(data.privacyLocked);
-  applyState(data, false);
-  processServerSyncState(data);
-  return true;
 }
 
 let tvEventSource = null;
@@ -288,23 +300,35 @@ let tvLastVersion = 0;
 let tvLastSecAt = '';
 let tvLastCommandId = null;
 
-function processServerSyncState(data) {
-  if (!data) return;
-  if (data.version) tvLastVersion = data.version;
-  if (data.lastCommand && data.lastCommand.id && data.lastCommand.id !== tvLastCommandId) {
-    const isInitialLoad = tvLastCommandId === null;
-    tvLastCommandId = data.lastCommand.id;
+function trackCommandFromTv(tvObj, isInitialLoad = false) {
+  if (!tvObj) return;
+  if (tvObj.lastCommand && tvObj.lastCommand.id && tvObj.lastCommand.id !== tvLastCommandId) {
+    tvLastCommandId = tvObj.lastCommand.id;
     if (!isInitialLoad) {
-      handleControl(data.lastCommand);
+      handleControl(tvObj.lastCommand);
     }
   }
+}
+
+async function loadState() {
+  const res = await fetch(`/api/state?tvId=${encodeURIComponent(currentTvId)}`);
+  if (res.status === 401) {
+    tvLockOverlay.classList.add('open');
+    return false;
+  }
+  const data = await res.json();
+  if (data.version) tvLastVersion = data.version;
+  updatePrivacyCurtain(data.privacyLocked);
+  applyTvData(data.tv, false);
+  trackCommandFromTv(data.tv, true);
+  return true;
 }
 
 function startTvSyncLoop() {
   if (tvPollTimer) clearInterval(tvPollTimer);
   tvPollTimer = setInterval(async () => {
     try {
-      const res = await fetch(`/api/sync?version=${tvLastVersion}&secAt=${encodeURIComponent(tvLastSecAt)}`);
+      const res = await fetch(`/api/sync?tvId=${encodeURIComponent(currentTvId)}&version=${tvLastVersion}&secAt=${encodeURIComponent(tvLastSecAt)}`);
       if (res.status === 401) {
         tvLockOverlay.classList.add('open');
         return;
@@ -312,11 +336,12 @@ function startTvSyncLoop() {
       if (!res.ok) return;
       const data = await res.json();
       if (!data.changed) return;
+      if (data.version) tvLastVersion = data.version;
       if (data.secAt) tvLastSecAt = data.secAt;
       updatePrivacyCurtain(data.privacyLocked);
-      if (data.state) {
-        applyState(data.state, true);
-        processServerSyncState(data.state);
+      if (data.tv) {
+        applyTvData(data.tv, true);
+        trackCommandFromTv(data.tv, false);
       }
     } catch {}
   }, 2500);
@@ -324,13 +349,18 @@ function startTvSyncLoop() {
 
 function connectSSE() {
   if (tvEventSource) tvEventSource.close();
-  const es = new EventSource('/api/events');
+  const es = new EventSource(`/api/events?tvId=${encodeURIComponent(currentTvId)}`);
   tvEventSource = es;
   es.addEventListener('state', (e) => {
     try {
-      const next = JSON.parse(e.data);
-      applyState(next, true);
-      processServerSyncState(next);
+      const payload = JSON.parse(e.data);
+      if (payload.version) tvLastVersion = payload.version;
+      const tvObj = payload.tvs ? payload.tvs[currentTvId] : payload.tv;
+      if (tvObj) {
+        updatePrivacyCurtain(tvObj.privacyLocked);
+        applyTvData(tvObj, true);
+        trackCommandFromTv(tvObj, false);
+      }
     } catch {}
   });
   es.addEventListener('control', (e) => {
@@ -341,7 +371,11 @@ function connectSSE() {
   es.addEventListener('security', (e) => {
     try {
       const sec = JSON.parse(e.data);
-      updatePrivacyCurtain(sec.privacyLocked);
+      if (sec.privacyLocked) {
+        updatePrivacyCurtain(true);
+      } else {
+        loadState();
+      }
       if (sec.protectTv) {
         initTv();
       }

@@ -18,13 +18,14 @@
     <div class="tv-progress-bar" id="tvProgressBar"></div>
   </div>
 
+  <!-- TV Playback Controls -->
   <div class="tv-hud" id="tvHud">
+    <span class="badge" id="tvNameBadge">TV 1</span>
     <button class="btn btn-sm" id="btnPrev" title="Previous (Left Arrow)">⏮ Prev</button>
     <button class="btn btn-sm btn-primary" id="btnPlayPause" title="Play / Pause (Space)">⏸ Pause</button>
     <button class="btn btn-sm" id="btnNext" title="Next (Right Arrow)">⏭ Next</button>
     <span class="tv-counter" id="tvCounter">0 / 0</span>
     <button class="btn btn-sm" id="btnFullscreen" title="Fullscreen (F)">⛶ Fullscreen</button>
-    <a class="btn btn-sm btn-accent" href="/" target="_blank" rel="noopener">⚙ Studio</a>
   </div>
 
   <!-- Privacy Curtain (when Privacy Mode is toggled ON) -->
@@ -32,7 +33,7 @@
     <div>
       <div style="font-size: 3rem; margin-bottom: 10px;">🔒</div>
       <h2 style="font-size: 1.6rem; margin-bottom: 6px;">Privacy Mode Active</h2>
-      <p style="color: #9ca3af;">Photos &amp; GIFs are hidden. Turn off Privacy Lock in Studio to resume.</p>
+      <p style="color: #9ca3af;">Display is hidden right now.</p>
     </div>
   </div>
 
@@ -41,7 +42,7 @@
     <div class="lock-card">
       <div class="lock-icon">📺🔒</div>
       <h2>TV Display Locked</h2>
-      <p>Enter your Security PIN to view the private slideshow.</p>
+      <p>Enter your Security PIN to view this screen.</p>
       <input type="password" class="input" id="tvPinInput" placeholder="Enter PIN" autocomplete="current-password" />
       <button class="btn btn-primary" id="tvUnlockBtn" style="width:100%; margin-top:12px;">Unlock TV</button>
       <div class="lock-error" id="tvLockError"></div>
