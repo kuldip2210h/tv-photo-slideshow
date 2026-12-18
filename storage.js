@@ -10,8 +10,57 @@ function getBlobSdk() {
   return blobSdk;
 }
 
+let sqlClient = null;
+let pgSchemaPromise = null;
+
+function getDbUrl() {
+  return process.env.DATABASE_URL_POOLED || process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+}
+
+function isPostgresEnabled() {
+  return Boolean(getDbUrl());
+}
+
 function isBlobEnabled() {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
+}
+
+function getStorageMode() {
+  if (isPostgresEnabled()) return 'postgres';
+  if (isBlobEnabled()) return 'vercel-blob';
+  if (process.env.VERCEL) return 'ephemeral-tmp';
+  return 'local-disk';
+}
+
+async function getPg() {
+  if (!sqlClient) {
+    const { neon } = require('@neondatabase/serverless');
+    sqlClient = neon(getDbUrl());
+  }
+  if (!pgSchemaPromise) {
+    pgSchemaPromise = (async () => {
+      await sqlClient`
+        CREATE TABLE IF NOT EXISTS tv_kv (
+          key TEXT PRIMARY KEY,
+          value JSONB NOT NULL,
+          updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+      `;
+      await sqlClient`
+        CREATE TABLE IF NOT EXISTS tv_media (
+          filename TEXT PRIMARY KEY,
+          content_type TEXT NOT NULL,
+          data_base64 TEXT NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+      `;
+    })().catch((err) => {
+      pgSchemaPromise = null;
+      throw err;
+    });
+  }
+  await pgSchemaPromise;
+  return sqlClient;
 }
 
 const LOCAL_BASE = process.env.VERCEL
@@ -40,7 +89,28 @@ function atomicWriteLocalJson(filePath, dataObj) {
   fs.renameSync(tmpPath, filePath);
 }
 
+function guessContentType(filename) {
+  const ext = path.extname(filename).toLowerCase();
+  const map = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.avif': 'image/avif'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
 async function readJson(key) {
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    const rows = await sql`SELECT value FROM tv_kv WHERE key = ${key} LIMIT 1`;
+    if (!rows || rows.length === 0) return null;
+    return typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
+  }
+
   if (isBlobEnabled()) {
     const { get } = getBlobSdk();
     try {
@@ -64,6 +134,17 @@ async function readJson(key) {
 }
 
 async function writeJson(key, dataObj) {
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    const payload = JSON.stringify(dataObj);
+    await sql`
+      INSERT INTO tv_kv (key, value, updated_at)
+      VALUES (${key}, ${payload}::jsonb, NOW())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+    `;
+    return;
+  }
+
   if (isBlobEnabled()) {
     const { put } = getBlobSdk();
     await put(`state/${key}`, JSON.stringify(dataObj, null, 2), {
@@ -81,13 +162,26 @@ async function writeJson(key, dataObj) {
 
 async function saveMedia(filename, buffer, contentType) {
   const safeName = path.basename(filename);
+  const mime = contentType || guessContentType(safeName);
+
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    const b64 = buffer.toString('base64');
+    await sql`
+      INSERT INTO tv_media (filename, content_type, data_base64)
+      VALUES (${safeName}, ${mime}, ${b64})
+      ON CONFLICT (filename) DO UPDATE SET content_type = EXCLUDED.content_type, data_base64 = EXCLUDED.data_base64
+    `;
+    return;
+  }
+
   if (isBlobEnabled()) {
     const { put } = getBlobSdk();
     await put(`media/${safeName}`, buffer, {
       access: 'private',
       addRandomSuffix: false,
       allowOverwrite: true,
-      contentType: contentType || 'application/octet-stream'
+      contentType: mime
     });
     return;
   }
@@ -99,24 +193,23 @@ async function saveMedia(filename, buffer, contentType) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function guessContentType(filename) {
-  const ext = path.extname(filename).toLowerCase();
-  const map = {
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.png': 'image/png',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.bmp': 'image/bmp',
-    '.avif': 'image/avif'
-  };
-  return map[ext] || 'application/octet-stream';
-}
-
 async function streamMedia(filename, res) {
   const safeName = path.basename(filename);
   if (!safeName || safeName === '.' || safeName === '..') {
     return res.status(400).end();
+  }
+
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    const rows = await sql`SELECT content_type, data_base64 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
+    if (!rows || rows.length === 0) {
+      return res.status(404).json({ error: 'Media not found.' });
+    }
+    const buf = Buffer.from(rows[0].data_base64, 'base64');
+    res.setHeader('Content-Type', rows[0].content_type || guessContentType(safeName));
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buf);
+    return;
   }
 
   if (isBlobEnabled()) {
@@ -150,6 +243,12 @@ async function streamMedia(filename, res) {
 
 async function deleteMedia(filename) {
   const safeName = path.basename(filename);
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    await sql`DELETE FROM tv_media WHERE filename = ${safeName}`;
+    return;
+  }
+
   if (isBlobEnabled()) {
     const { del } = getBlobSdk();
     try {
@@ -166,6 +265,12 @@ async function deleteMedia(filename) {
 
 async function mediaExists(filename) {
   const safeName = path.basename(filename);
+  if (isPostgresEnabled()) {
+    const sql = await getPg();
+    const rows = await sql`SELECT 1 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
+    return rows.length > 0;
+  }
+
   if (isBlobEnabled()) {
     const { head } = getBlobSdk();
     try {
@@ -179,6 +284,7 @@ async function mediaExists(filename) {
 }
 
 module.exports = {
+  getStorageMode,
   isBlobEnabled,
   readJson,
   writeJson,

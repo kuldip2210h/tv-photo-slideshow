@@ -598,9 +598,12 @@ async function loadInitialState() {
   applyServerState(data);
 
   if (Array.isArray(data.networkUrls) && data.networkUrls.length > 0) {
+    const storageHint = data.storageMode === 'ephemeral-tmp'
+      ? '<div style="margin-top:6px;color:#fcd34d;">⚠️ Temporary cloud storage active — connect Neon Postgres (DATABASE_URL) in Vercel Storage so photos never reset between cold starts.</div>'
+      : '';
     networkLinks.innerHTML = data.networkUrls
       .map((u) => `<div>Studio: <code>${escapeHtml(u)}</code> · TV: <code>${escapeHtml(u)}/tv</code></div>`)
-      .join('');
+      .join('') + storageHint;
   }
 }
 

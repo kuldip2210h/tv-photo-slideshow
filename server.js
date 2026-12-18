@@ -504,7 +504,7 @@ app.get('/api/state', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
     ...state,
     privacyLocked: sec.privacyLocked,
     protectTv: sec.protectTv,
-    storageMode: storageAdapter.isBlobEnabled() ? 'vercel-blob' : 'local-disk',
+    storageMode: storageAdapter.getStorageMode(),
     networkUrls: authed ? getNetworkUrls() : []
   });
 }));

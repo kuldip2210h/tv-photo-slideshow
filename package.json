@@ -8,9 +8,10 @@
     "dev": "node --watch server.js"
   },
   "engines": {
-    "node": "22.x"
+    "node": ">=22.0.0"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "@vercel/blob": "^3.0.0",
     "express": "^4.21.2",
     "multer": "^1.4.5-lts.1"
