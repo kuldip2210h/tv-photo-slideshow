@@ -220,10 +220,21 @@ async function saveMedia(filename, buffer, contentType) {
   fs.renameSync(tmpPath, filePath);
 }
 
-async function streamMedia(filename, res) {
+async function streamMedia(filename, req, res, allowPublicCache = false) {
   const safeName = path.basename(filename);
   if (!safeName || safeName === '.' || safeName === '..') {
     return res.status(400).end();
+  }
+
+  const etag = `"tvmedia-${safeName}"`;
+  const cacheHeader = allowPublicCache
+    ? 'public, max-age=31536000, immutable'
+    : 'private, max-age=86400, immutable';
+
+  if (req && req.headers && req.headers['if-none-match'] === etag) {
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', cacheHeader);
+    return res.status(304).end();
   }
 
   if (isPostgresEnabled()) {
@@ -234,7 +245,8 @@ async function streamMedia(filename, res) {
     }
     const buf = Buffer.from(rows[0].data_base64, 'base64');
     res.setHeader('Content-Type', rows[0].content_type || guessContentType(safeName));
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', cacheHeader);
     res.send(buf);
     return;
   }
@@ -247,7 +259,8 @@ async function streamMedia(filename, res) {
         return res.status(404).json({ error: 'Media not found.' });
       }
       res.setHeader('Content-Type', result.blob?.contentType || guessContentType(safeName));
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', cacheHeader);
       Readable.fromWeb(result.stream).pipe(res);
       return;
     } catch (err) {
@@ -268,7 +281,8 @@ async function streamMedia(filename, res) {
     return res.status(404).json({ error: 'Media not found.' });
   }
   res.setHeader('Content-Type', guessContentType(safeName));
-  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', cacheHeader);
   fs.createReadStream(filePath).pipe(res);
 }
 

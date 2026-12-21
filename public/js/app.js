@@ -204,10 +204,16 @@ function getBaseOrigin() {
 }
 
 async function safeFetchJson(url, options = {}) {
-  const res = await fetch(url, options);
+  const res = await fetch(url, { credentials: 'same-origin', ...options });
   if (res.status === 401 && !url.includes('/api/auth/')) {
-    securityState.authenticated = false;
-    updateSecurityUI();
+    try {
+      const checkRes = await fetch('/api/auth/status', { credentials: 'same-origin' });
+      const checkData = await checkRes.json();
+      if (!checkData.authenticated) {
+        securityState = checkData;
+        updateSecurityUI();
+      }
+    } catch {}
   }
   const text = await res.text();
   let data = {};
@@ -454,15 +460,47 @@ function renderBulkTargetSelect() {
   }
 }
 
+let lastLibraryDomSig = '';
+
+function updateLibraryCardsInPlace() {
+  const items = state.library || [];
+  const itemMap = new Map(items.map((it) => [it.id, it]));
+  libraryGrid.querySelectorAll('.lib-card[data-lib-id]').forEach((card) => {
+    const id = card.dataset.libId;
+    const item = itemMap.get(id);
+    if (!item) return;
+    const isSelected = state.selectedLibraryIds.has(id);
+    card.classList.toggle('selected', isSelected);
+    const cb = card.querySelector('.lib-select-cb');
+    if (cb) cb.checked = isSelected;
+
+    const assignedSet = new Set(item.assignedTvs || []);
+    card.querySelectorAll('.lib-tv-btn[data-tv-id]').forEach((btn) => {
+      const tid = btn.dataset.tvId;
+      btn.classList.toggle('on', assignedSet.has(tid));
+    });
+    const info = card.querySelector('.lib-tv-count');
+    if (info) info.textContent = `On ${assignedSet.size} TV(s)`;
+  });
+}
+
 function renderLibrary() {
   const items = state.library || [];
   libraryCountLabel.textContent = `${items.length} media item(s) in library — click TV numbers (1–10) or select multiple photos to assign in bulk`;
   libSelectedCount.textContent = `${state.selectedLibraryIds.size} selected`;
 
   if (items.length === 0) {
+    lastLibraryDomSig = 'empty';
     libraryGrid.innerHTML = '<p style="color:var(--muted); font-size:0.9rem;">No uploaded photos/GIFs yet. Upload 10+ photos below and assign any subset to any TV!</p>';
     return;
   }
+
+  const domSig = items.map((i) => `${i.id}:${i.url || ''}:${i.text || ''}`).join('|') + '::' + state.tvsSummary.map((t) => t.id).join(',');
+  if (domSig === lastLibraryDomSig && libraryGrid.querySelector('.lib-card')) {
+    updateLibraryCardsInPlace();
+    return;
+  }
+  lastLibraryDomSig = domSig;
 
   libraryGrid.innerHTML = '';
   items.forEach((item) => {
@@ -471,6 +509,7 @@ function renderLibrary() {
 
     const card = document.createElement('div');
     card.className = `lib-card ${isSelected ? 'selected' : ''}`;
+    card.dataset.libId = item.id;
 
     const thumb = document.createElement('div');
     thumb.className = 'lib-thumb';
@@ -481,6 +520,7 @@ function renderLibrary() {
       const img = document.createElement('img');
       img.src = item.url;
       img.alt = item.originalName || 'Media';
+      img.loading = 'lazy';
       thumb.appendChild(img);
     }
 
@@ -518,15 +558,20 @@ function renderLibrary() {
       const pBtn = document.createElement('button');
       pBtn.type = 'button';
       pBtn.className = `lib-tv-btn ${isOn ? 'on' : ''}`;
+      pBtn.dataset.tvId = tvItem.id;
       pBtn.textContent = getTvShortLabel(tvItem.id);
       pBtn.title = `${isOn ? 'Remove from' : 'Show on'} ${tvItem.name}`;
-      pBtn.addEventListener('click', () => toggleLibraryItemOnTv(item.id, tvItem.id, !isOn));
+      pBtn.addEventListener('click', () => {
+        const currentlyOn = pBtn.classList.contains('on');
+        toggleLibraryItemOnTv(item.id, tvItem.id, !currentlyOn);
+      });
       pills.appendChild(pBtn);
     });
 
     const footer = document.createElement('div');
     footer.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px; margin-top:2px;';
     const info = document.createElement('span');
+    info.className = 'lib-tv-count';
     info.style.cssText = 'font-size:0.74rem; color:var(--muted);';
     info.textContent = `On ${assignedSet.size} TV(s)`;
     const delBtn = document.createElement('button');
@@ -1008,7 +1053,7 @@ function updateSecurityUI() {
 
   const locked = !securityState.authenticated;
   studioLockOverlay.classList.toggle('open', locked);
-  if (locked) {
+  if (locked && authForgotPanel.hidden && authOtpPanel.hidden) {
     showAuthStep(securityState.needsInitialSetup ? 'setup' : 'login');
     maybeInitGoogleSignIn();
   }

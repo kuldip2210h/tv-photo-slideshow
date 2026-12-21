@@ -48,12 +48,57 @@ const player = {
   slides: [],
   currentIndex: 0,
   paused: false,
+  loadingSlide: false,
+  transitionToken: 0,
   slideStartTime: 0,
   currentDurationMs: 6000,
   remainingMs: 6000,
   rafId: null,
   hudTimer: null
 };
+
+const preloadCache = new Map();
+
+function preloadMedia(url, timeoutMs = 15000) {
+  if (!url) return Promise.resolve(true);
+  if (preloadCache.has(url)) return preloadCache.get(url);
+
+  const p = new Promise((resolve) => {
+    const img = new Image();
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (!ok) preloadCache.delete(url);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(true), timeoutMs);
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => finish(true)).catch(() => finish(true));
+      } else {
+        finish(true);
+      }
+    };
+    img.onerror = () => finish(false);
+    img.src = url;
+  });
+
+  preloadCache.set(url, p);
+  return p;
+}
+
+function preloadUpcoming(currentIdx, activeSlides) {
+  if (!activeSlides || activeSlides.length <= 1) return;
+  for (let offset = 1; offset <= 2; offset++) {
+    const nextIdx = (currentIdx + offset) % activeSlides.length;
+    const nextSlideObj = activeSlides[nextIdx];
+    if (nextSlideObj && nextSlideObj.url) {
+      preloadMedia(nextSlideObj.url);
+    }
+  }
+}
 
 function getActiveSlides() {
   return (player.slides || []).filter((s) => s.active !== false);
@@ -84,13 +129,7 @@ function buildSlideElement(slide) {
     media.onerror = () => {
       bg.style.display = 'none';
       media.style.display = 'none';
-      layer.style.background = 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)';
-      if (!slide.text || !slide.text.trim()) {
-        const errBox = document.createElement('div');
-        errBox.className = 'slide-text-box size-small backdrop-glass';
-        errBox.textContent = `Could not load media: ${slide.originalName || slide.url}`;
-        layer.appendChild(errBox);
-      }
+      layer.style.background = '#000';
     };
     layer.appendChild(media);
   }
@@ -121,25 +160,15 @@ function applyStageSettings() {
 
 function renderEmptyState() {
   tvStage.innerHTML = '';
-  const layer = buildSlideElement({
-    id: 'empty',
-    type: 'text',
-    text: `${player.tvName}\nNo active slides yet.`,
-    textStyle: {
-      position: 'center',
-      size: 'medium',
-      backdrop: 'glass',
-      color: '#ffffff',
-      bgGradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)'
-    }
-  });
-  layer.classList.add('active');
+  const layer = document.createElement('div');
+  layer.className = 'slide-layer active';
+  layer.style.background = '#000';
   tvStage.appendChild(layer);
   tvCounter.textContent = '0 / 0';
   tvProgressBar.style.width = '0%';
 }
 
-function showSlideAt(index) {
+async function showSlideAt(index) {
   const activeSlides = getActiveSlides();
   if (activeSlides.length === 0) {
     renderEmptyState();
@@ -155,6 +184,21 @@ function showSlideAt(index) {
 
   player.currentIndex = index;
   const slide = activeSlides[index];
+  const myToken = ++player.transitionToken;
+  player.loadingSlide = true;
+
+  // Wait for image/GIF to finish downloading before hiding previous slide (prevents blank screens!)
+  let loadedOk = true;
+  if (slide.type !== 'text' && slide.url) {
+    loadedOk = await preloadMedia(slide.url);
+    if (myToken !== player.transitionToken) return;
+  }
+
+  if (!loadedOk && (!slide.text || !slide.text.trim()) && activeSlides.length > 1) {
+    player.loadingSlide = false;
+    setTimeout(() => nextSlide(), 300);
+    return;
+  }
 
   const prevLayer = tvStage.querySelector('.slide-layer.active');
   const nextLayer = buildSlideElement(slide);
@@ -179,7 +223,10 @@ function showSlideAt(index) {
   player.currentDurationMs = Math.max(2000, sec * 1000);
   player.remainingMs = player.currentDurationMs;
   player.slideStartTime = performance.now();
+  player.loadingSlide = false;
   tvProgressBar.style.width = '0%';
+
+  preloadUpcoming(index, activeSlides);
 }
 
 function nextSlide() {
@@ -208,7 +255,7 @@ function setPaused(paused) {
 
 function tick(now) {
   const activeSlides = getActiveSlides();
-  if (!player.paused && activeSlides.length > 0) {
+  if (!player.paused && !player.loadingSlide && activeSlides.length > 0) {
     const elapsed = now - player.slideStartTime;
     player.remainingMs = Math.max(0, player.currentDurationMs - elapsed);
     const pct = Math.min(100, (elapsed / player.currentDurationMs) * 100);

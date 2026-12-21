@@ -16,7 +16,7 @@ const VIEWS_DIR = path.join(__dirname, 'views');
 
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
 const SESSION_COOKIE_NAME = 'tv_studio_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days (stays logged in until Logout)
 const DEFAULT_TV_COUNT = 10;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'kuldip2210h@gmail.com').trim().toLowerCase();
 
@@ -46,38 +46,22 @@ function createDefaultTv(tvId, displayName) {
     settings: { ...DEFAULT_TV_SETTINGS },
     privacyLocked: false,
     lastCommand: null,
-    slides: [
-      {
-        id: `${tvId}-welcome`,
-        libraryId: null,
-        type: 'text',
-        url: null,
-        originalName: 'Welcome Slide',
-        text: `${displayName || tvId.toUpperCase().replace('-', ' ')} Ready!\nAssign photos, GIFs, or text from the Admin Panel.`,
-        textStyle: {
-          position: 'center',
-          color: '#ffffff',
-          size: 'large',
-          backdrop: 'glass',
-          bgGradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)'
-        },
-        duration: null,
-        active: true,
-        createdAt: new Date().toISOString()
-      }
-    ]
+    slides: []
   };
 }
 
 function normalizeTv(tvId, rawTv = {}) {
   const defaultName = /^tv-(\d+)$/.test(tvId) ? `TV ${tvId.slice(3)}` : tvId.toUpperCase();
+  const slides = Array.isArray(rawTv.slides)
+    ? rawTv.slides.filter((s) => s && typeof s.id === 'string' && !s.id.endsWith('-welcome'))
+    : [];
   return {
     id: tvId,
     name: typeof rawTv.name === 'string' && rawTv.name.trim() ? rawTv.name.trim().slice(0, 48) : defaultName,
     settings: { ...DEFAULT_TV_SETTINGS, ...(rawTv.settings || {}) },
     privacyLocked: rawTv.privacyLocked === true,
     lastCommand: rawTv.lastCommand || null,
-    slides: Array.isArray(rawTv.slides) ? rawTv.slides : []
+    slides
   };
 }
 
@@ -391,7 +375,7 @@ function verifySessionToken(token, secret, expectedEmail) {
 function buildCookieHeader(req, value, maxAgeSec) {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   const secureFlag = isHttps ? '; Secure' : '';
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSec}${secureFlag}`;
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${secureFlag}`;
 }
 
 async function isAuthenticated(req) {
@@ -881,7 +865,8 @@ app.patch('/api/security', requireStudioAuth, asyncHandler(async (req, res) => {
 
 // Protected uploaded media route
 app.get('/uploads/:filename', requireTvOrStudioAuth, asyncHandler(async (req, res) => {
-  await storageAdapter.streamMedia(req.params.filename, res);
+  const sec = await readSecurityConfig();
+  await storageAdapter.streamMedia(req.params.filename, req, res, !sec.protectTv);
 }));
 
 // ========================
