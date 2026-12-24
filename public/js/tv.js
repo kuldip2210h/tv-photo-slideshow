@@ -104,12 +104,70 @@ function getActiveSlides() {
   return (player.slides || []).filter((s) => s.active !== false);
 }
 
+function computeBlogScrollSeconds(slide) {
+  const len = (slide.blogBody || '').length;
+  const speed = slide.blogStyle?.scrollSpeed || 'slow';
+  if (speed === 'fast') return Math.min(45, Math.max(10, Math.round(len / 38) + 6));
+  if (speed === 'medium') return Math.min(75, Math.max(14, Math.round(len / 24) + 8));
+  return Math.min(120, Math.max(20, Math.round(len / 14) + 12));
+}
+
 function buildSlideElement(slide) {
   const layer = document.createElement('div');
   layer.className = 'slide-layer';
   layer.dataset.slideId = slide.id;
 
   const style = slide.textStyle || {};
+
+  if (slide.type === 'blog') {
+    const bStyle = slide.blogStyle || {};
+    const layout = bStyle.layout === 'stacked' ? 'stacked' : 'split';
+    const scrollSec = computeBlogScrollSeconds(slide);
+    layer.style.background = style.bgGradient || 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)';
+
+    if (slide.url) {
+      const bg = document.createElement('img');
+      bg.className = 'slide-ambient-bg';
+      bg.src = slide.url;
+      bg.alt = '';
+      layer.appendChild(bg);
+    }
+
+    const container = document.createElement('div');
+    container.className = `blog-slide-container layout-${layout}`;
+
+    if (slide.url) {
+      const mediaPane = document.createElement('div');
+      mediaPane.className = 'blog-media-pane';
+      const img = document.createElement('img');
+      img.src = slide.url;
+      img.alt = slide.text || 'Blog Image';
+      mediaPane.appendChild(img);
+      container.appendChild(mediaPane);
+    }
+
+    const textPane = document.createElement('div');
+    textPane.className = 'blog-text-pane';
+    textPane.style.color = style.color || '#ffffff';
+
+    const purposeEl = document.createElement('div');
+    purposeEl.className = 'blog-purpose-sticky';
+    purposeEl.textContent = slide.text || slide.originalName || 'Blog';
+    textPane.appendChild(purposeEl);
+
+    const viewport = document.createElement('div');
+    viewport.className = 'blog-scroll-viewport';
+    const track = document.createElement('div');
+    track.className = 'blog-scroll-track';
+    track.style.setProperty('--blog-scroll-sec', `${scrollSec}s`);
+    track.textContent = slide.blogBody || '';
+    viewport.appendChild(track);
+    textPane.appendChild(viewport);
+
+    container.appendChild(textPane);
+    layer.appendChild(container);
+    return layer;
+  }
 
   if (slide.type === 'text' || !slide.url) {
     layer.style.background = style.bgGradient || 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)';
@@ -219,7 +277,8 @@ async function showSlideAt(index) {
 
   tvCounter.textContent = `${index + 1} / ${activeSlides.length}`;
 
-  const sec = Number(slide.duration) || Number(player.settings.duration) || 6;
+  const defaultSec = slide.type === 'blog' ? computeBlogScrollSeconds(slide) : (Number(player.settings.duration) || 6);
+  const sec = Number(slide.duration) || defaultSec;
   player.currentDurationMs = Math.max(2000, sec * 1000);
   player.remainingMs = player.currentDurationMs;
   player.slideStartTime = performance.now();
@@ -247,6 +306,7 @@ function prevSlide() {
 
 function setPaused(paused) {
   player.paused = paused;
+  document.body.classList.toggle('is-paused', paused);
   btnPlayPause.textContent = paused ? '▶ Play' : '⏸ Pause';
   if (!paused) {
     player.slideStartTime = performance.now() - (player.currentDurationMs - player.remainingMs);

@@ -12,6 +12,8 @@ const state = {
   activeTab: 'upload',
   selectedFiles: [],
   selectedPreviewUrl: null,
+  blogFile: null,
+  blogPreviewUrl: null,
   selectedGradient: GRADIENTS[0],
   version: 0,
   storageMode: 'local-disk',
@@ -46,6 +48,16 @@ const selectedFilesEl = document.getElementById('selectedFiles');
 const mediaUrlInput = document.getElementById('mediaUrlInput');
 const mediaTypeSelect = document.getElementById('mediaTypeSelect');
 const gradientPresetsEl = document.getElementById('gradientPresets');
+const blogDropzone = document.getElementById('blogDropzone');
+const blogFileInput = document.getElementById('blogFileInput');
+const blogFileLabel = document.getElementById('blogFileLabel');
+const blogUrlInput = document.getElementById('blogUrlInput');
+const blogPurposeInput = document.getElementById('blogPurposeInput');
+const blogBodyInput = document.getElementById('blogBodyInput');
+const blogLayoutSelect = document.getElementById('blogLayoutSelect');
+const blogSpeedSelect = document.getElementById('blogSpeedSelect');
+const blogGradientPresetsEl = document.getElementById('blogGradientPresets');
+const sharedTextGroup = document.getElementById('sharedTextGroup');
 const slideTextInput = document.getElementById('slideTextInput');
 const textPosition = document.getElementById('textPosition');
 const textSize = document.getElementById('textSize');
@@ -105,7 +117,12 @@ const saveSettingsBtn = document.getElementById('saveSettingsBtn');
 // Edit Modal DOM
 const editModal = document.getElementById('editModal');
 const editSlideId = document.getElementById('editSlideId');
+const editTextLabel = document.getElementById('editTextLabel');
 const editText = document.getElementById('editText');
+const editBlogFields = document.getElementById('editBlogFields');
+const editBlogBody = document.getElementById('editBlogBody');
+const editBlogLayout = document.getElementById('editBlogLayout');
+const editBlogSpeed = document.getElementById('editBlogSpeed');
 const editPosition = document.getElementById('editPosition');
 const editSize = document.getElementById('editSize');
 const editBackdrop = document.getElementById('editBackdrop');
@@ -284,20 +301,23 @@ function maybeInitGoogleSignIn() {
 }
 
 function initGradientPresets() {
-  gradientPresetsEl.innerHTML = '';
-  GRADIENTS.forEach((grad, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `gradient-swatch ${idx === 0 ? 'active' : ''}`;
-    btn.style.background = grad;
-    btn.title = `Theme ${idx + 1}`;
-    btn.addEventListener('click', () => {
-      state.selectedGradient = grad;
-      document.querySelectorAll('.gradient-swatch').forEach((el) => el.classList.remove('active'));
-      btn.classList.add('active');
-      renderPreview();
+  [gradientPresetsEl, blogGradientPresetsEl].forEach((container) => {
+    if (!container) return;
+    container.innerHTML = '';
+    GRADIENTS.forEach((grad, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `gradient-swatch ${idx === 0 ? 'active' : ''}`;
+      btn.style.background = grad;
+      btn.title = `Theme ${idx + 1}`;
+      btn.addEventListener('click', () => {
+        state.selectedGradient = grad;
+        document.querySelectorAll('.gradient-swatch').forEach((el) => el.classList.remove('active'));
+        document.querySelectorAll(`.gradient-swatch:nth-child(${idx + 1})`).forEach((el) => el.classList.add('active'));
+        renderPreview();
+      });
+      container.appendChild(btn);
     });
-    gradientPresetsEl.appendChild(btn);
   });
 }
 
@@ -312,9 +332,68 @@ function getComposerTextStyle() {
 }
 
 function renderPreview() {
-  const text = slideTextInput.value.trim();
   const style = getComposerTextStyle();
+  livePreview.innerHTML = '';
 
+  const layer = document.createElement('div');
+  layer.className = 'slide-layer active';
+  layer.style.position = 'absolute';
+
+  if (state.activeTab === 'blog') {
+    const blogImgUrl = state.blogPreviewUrl || blogUrlInput.value.trim() || null;
+    const purpose = blogPurposeInput.value.trim() || 'Purpose / Title (Sticky)';
+    const bodyText = blogBodyInput.value.trim() || 'Your full blog text will scroll smoothly from bottom to top here...';
+    const layout = blogLayoutSelect.value || 'split';
+    const speed = blogSpeedSelect.value || 'slow';
+    const speedSec = speed === 'fast' ? 8 : speed === 'medium' ? 12 : 18;
+
+    layer.style.background = style.bgGradient;
+    if (blogImgUrl) {
+      const bg = document.createElement('img');
+      bg.className = 'slide-ambient-bg';
+      bg.src = blogImgUrl;
+      bg.alt = '';
+      layer.appendChild(bg);
+    }
+
+    const container = document.createElement('div');
+    container.className = `blog-slide-container layout-${layout}`;
+
+    if (blogImgUrl) {
+      const mediaPane = document.createElement('div');
+      mediaPane.className = 'blog-media-pane';
+      const img = document.createElement('img');
+      img.src = blogImgUrl;
+      img.alt = 'Blog Image';
+      mediaPane.appendChild(img);
+      container.appendChild(mediaPane);
+    }
+
+    const textPane = document.createElement('div');
+    textPane.className = 'blog-text-pane';
+    textPane.style.color = style.color;
+
+    const purposeEl = document.createElement('div');
+    purposeEl.className = 'blog-purpose-sticky';
+    purposeEl.textContent = purpose;
+    textPane.appendChild(purposeEl);
+
+    const viewport = document.createElement('div');
+    viewport.className = 'blog-scroll-viewport';
+    const track = document.createElement('div');
+    track.className = 'blog-scroll-track';
+    track.style.setProperty('--blog-scroll-sec', `${speedSec}s`);
+    track.textContent = bodyText;
+    viewport.appendChild(track);
+    textPane.appendChild(viewport);
+
+    container.appendChild(textPane);
+    layer.appendChild(container);
+    livePreview.appendChild(layer);
+    return;
+  }
+
+  const text = slideTextInput.value.trim();
   let mediaUrl = null;
   let isTextOnly = false;
 
@@ -325,12 +404,6 @@ function renderPreview() {
   } else {
     isTextOnly = true;
   }
-
-  livePreview.innerHTML = '';
-
-  const layer = document.createElement('div');
-  layer.className = 'slide-layer active';
-  layer.style.position = 'absolute';
 
   if (isTextOnly || !mediaUrl) {
     layer.style.background = isTextOnly
@@ -404,13 +477,39 @@ function renderSelectedFiles() {
   });
 }
 
+function handleBlogFileSelected(file) {
+  if (!file) return;
+  if (!file.type.startsWith('image/') && !/\.(jpg|jpeg|png|gif|webp|bmp|avif)$/i.test(file.name)) {
+    showToast('Please select a JPG, PNG, GIF, or WebP image for the Blog.');
+    return;
+  }
+  if (state.blogPreviewUrl) {
+    URL.revokeObjectURL(state.blogPreviewUrl);
+    state.blogPreviewUrl = null;
+  }
+  state.blogFile = file;
+  state.blogPreviewUrl = URL.createObjectURL(file);
+  blogFileLabel.textContent = `Selected: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+  renderPreview();
+}
+
 function clearComposer() {
   state.selectedFiles = [];
   if (state.selectedPreviewUrl) {
     URL.revokeObjectURL(state.selectedPreviewUrl);
     state.selectedPreviewUrl = null;
   }
+  state.blogFile = null;
+  if (state.blogPreviewUrl) {
+    URL.revokeObjectURL(state.blogPreviewUrl);
+    state.blogPreviewUrl = null;
+  }
   fileInput.value = '';
+  blogFileInput.value = '';
+  blogFileLabel.textContent = 'Upload Blog Image / GIF (Optional)';
+  blogUrlInput.value = '';
+  blogPurposeInput.value = '';
+  blogBodyInput.value = '';
   selectedFilesEl.innerHTML = '';
   mediaUrlInput.value = '';
   slideTextInput.value = '';
@@ -536,7 +635,7 @@ function renderLibrary() {
     });
 
     const badge = document.createElement('span');
-    badge.className = `badge lib-type-badge ${item.type === 'gif' ? 'gif' : item.type === 'text' ? 'text' : ''}`;
+    badge.className = `badge lib-type-badge ${item.type === 'gif' ? 'gif' : item.type === 'text' ? 'text' : item.type === 'blog' ? 'blog' : ''}`;
     badge.textContent = item.type || 'image';
 
     thumb.appendChild(cb);
@@ -782,6 +881,57 @@ async function submitSlide() {
       applyServerPayload(data);
       clearComposer();
       showToast(`Media URL added to Library${targetTvIds.length ? ` & ${targetTvIds.length} TV(s)` : ''}!`);
+    } else if (state.activeTab === 'blog') {
+      const purpose = blogPurposeInput.value.trim();
+      const blogBody = blogBodyInput.value.trim();
+      const blogUrl = blogUrlInput.value.trim();
+      const blogStyle = {
+        layout: blogLayoutSelect.value || 'split',
+        scrollSpeed: blogSpeedSelect.value || 'slow'
+      };
+      if (!purpose && !blogBody) {
+        showToast('Enter a Blog Purpose / Heading or Full Blog Text.');
+        return;
+      }
+
+      if (state.blogFile) {
+        const formData = new FormData();
+        formData.append('files', state.blogFile);
+        formData.append('type', 'blog');
+        formData.append('tvId', state.currentTvId);
+        formData.append('tvIds', JSON.stringify(targetTvIds));
+        formData.append('text', purpose);
+        formData.append('blogBody', blogBody);
+        formData.append('blogStyle', JSON.stringify(blogStyle));
+        formData.append('textStyle', JSON.stringify(textStyle));
+        if (duration) formData.append('duration', String(duration));
+        formData.append('showNow', String(showNow));
+
+        const { res, data } = await safeFetchJson('/api/slides/upload', { method: 'POST', body: formData });
+        if (!res.ok) throw new Error(data.error || 'Failed to upload Blog');
+        applyServerPayload(data);
+      } else {
+        const { res, data } = await safeFetchJson('/api/slides/url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tvId: state.currentTvId,
+            tvIds: targetTvIds,
+            type: 'blog',
+            url: blogUrl || null,
+            text: purpose,
+            blogBody,
+            blogStyle,
+            textStyle,
+            duration,
+            showNow
+          })
+        });
+        if (!res.ok) throw new Error(data.error || 'Failed to create Blog');
+        applyServerPayload(data);
+      }
+      clearComposer();
+      showToast(`Blog added to Library${targetTvIds.length ? ` & ${targetTvIds.length} TV(s)` : ''}!`);
     } else {
       if (!text) {
         showToast('Write some text for the text slide.');
@@ -834,7 +984,7 @@ function renderPlaylist() {
 
     const meta = document.createElement('div');
     meta.className = 'slide-meta';
-    const badgeClass = slide.type === 'gif' ? 'gif' : slide.type === 'text' ? 'text' : '';
+    const badgeClass = slide.type === 'gif' ? 'gif' : slide.type === 'text' ? 'text' : slide.type === 'blog' ? 'blog' : '';
     const title = slide.text || slide.originalName || 'Photo Slide';
     const durText = slide.duration ? `${slide.duration}s` : `${state.tv.settings.duration}s`;
     meta.innerHTML = `
@@ -929,6 +1079,15 @@ async function deleteSlide(id) {
 
 function openEditModal(slide) {
   editSlideId.value = slide.id;
+  editSlideId.dataset.slideType = slide.type || 'image';
+  const isBlog = slide.type === 'blog';
+  editTextLabel.textContent = isBlog ? 'Purpose / Sticky Heading' : 'Text';
+  editBlogFields.hidden = !isBlog;
+  if (isBlog) {
+    editBlogBody.value = slide.blogBody || '';
+    editBlogLayout.value = slide.blogStyle?.layout || 'split';
+    editBlogSpeed.value = slide.blogStyle?.scrollSpeed || 'slow';
+  }
   editText.value = slide.text || '';
   editPosition.value = slide.textStyle?.position || 'bottom';
   editSize.value = slide.textStyle?.size || 'medium';
@@ -944,6 +1103,7 @@ function closeModal() {
 
 async function saveSlideEdit() {
   const id = editSlideId.value;
+  const isBlog = editSlideId.dataset.slideType === 'blog';
   const payload = {
     tvId: state.currentTvId,
     text: editText.value,
@@ -955,6 +1115,13 @@ async function saveSlideEdit() {
       color: editColor.value
     }
   };
+  if (isBlog) {
+    payload.blogBody = editBlogBody.value;
+    payload.blogStyle = {
+      layout: editBlogLayout.value,
+      scrollSpeed: editBlogSpeed.value
+    };
+  }
 
   const { res, data } = await safeFetchJson(`/api/slides/${id}`, {
     method: 'PATCH',
@@ -1415,12 +1582,26 @@ tabBtns.forEach((btn) => {
     state.activeTab = tab;
     tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
     tabPanels.forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+    sharedTextGroup.hidden = tab === 'blog';
     if (tab === 'text') {
       textPosition.value = 'center';
       textSize.value = 'large';
     }
     renderPreview();
   });
+});
+
+blogDropzone.addEventListener('click', () => blogFileInput.click());
+blogFileInput.addEventListener('change', (e) => handleBlogFileSelected(e.target.files[0]));
+blogDropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  blogDropzone.classList.add('dragover');
+});
+blogDropzone.addEventListener('dragleave', () => blogDropzone.classList.remove('dragover'));
+blogDropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  blogDropzone.classList.remove('dragover');
+  handleBlogFileSelected(e.dataTransfer.files[0]);
 });
 
 dropzone.addEventListener('click', () => fileInput.click());
@@ -1437,7 +1618,7 @@ dropzone.addEventListener('drop', (e) => {
   handleFilesSelected(e.dataTransfer.files);
 });
 
-[mediaUrlInput, slideTextInput, textPosition, textSize, textBackdrop, textColor].forEach((el) => {
+[mediaUrlInput, slideTextInput, textPosition, textSize, textBackdrop, textColor, blogUrlInput, blogPurposeInput, blogBodyInput, blogLayoutSelect, blogSpeedSelect].forEach((el) => {
   el.addEventListener('input', renderPreview);
   el.addEventListener('change', renderPreview);
 });

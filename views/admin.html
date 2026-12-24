@@ -99,10 +99,11 @@
         </div>
       </div>
 
-      <div class="tabs" role="tablist">
+      <div class="tabs" role="tablist" style="grid-template-columns: repeat(4, 1fr);">
         <button class="tab-btn active" data-tab="upload">📤 Upload JPG / GIF</button>
         <button class="tab-btn" data-tab="url">🎞️ GIF / Photo URL</button>
         <button class="tab-btn" data-tab="text">✍️ Text Slide</button>
+        <button class="tab-btn" data-tab="blog">📰 Blog</button>
       </div>
 
       <!-- Tab 1: File Upload -->
@@ -145,8 +146,51 @@
         </div>
       </div>
 
+      <!-- Tab 4: Blog (Sticky Image + Sticky Purpose + Slow Bottom-to-Top Scroll Text) -->
+      <div class="tab-panel" id="tab-blog">
+        <div class="dropzone" id="blogDropzone" style="padding: 16px;">
+          <div class="dropzone-icon" style="font-size:1.5rem;">📰</div>
+          <strong id="blogFileLabel">Upload Blog Image / GIF (Optional)</strong>
+          <span>or paste an image URL below — image stays fixed alongside your blog</span>
+          <input type="file" id="blogFileInput" accept=".jpg,.jpeg,.png,.gif,.webp,.bmp,.avif,image/*" hidden />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="blogUrlInput">Or Blog Image URL (Optional)</label>
+          <input type="url" class="input" id="blogUrlInput" placeholder="https://example.com/blog-cover.jpg" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="blogPurposeInput">Purpose / Heading (Sticky — Always Visible on Screen)</label>
+          <input type="text" class="input" id="blogPurposeInput" placeholder="e.g. Our Mission, Today's Notice, Product Purpose..." />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="blogBodyInput">Full Blog Text (Scrolls Slowly Bottom → Top Under Purpose)</label>
+          <textarea class="textarea" id="blogBodyInput" style="min-height: 120px;" placeholder="Write full article, description, or message here. It will scroll smoothly from bottom to top..."></textarea>
+        </div>
+        <div class="form-row form-group">
+          <div>
+            <label class="form-label" for="blogLayoutSelect">Blog Layout</label>
+            <select class="select" id="blogLayoutSelect">
+              <option value="split" selected>Image Left + Sticky Purpose &amp; Scroll Text Right</option>
+              <option value="stacked">Image Background + Sticky Purpose &amp; Full-Width Scroll</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" for="blogSpeedSelect">Scroll Speed</label>
+            <select class="select" id="blogSpeedSelect">
+              <option value="slow" selected>Slow (Dhire-dhire)</option>
+              <option value="medium">Medium</option>
+              <option value="fast">Fast</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Blog Theme Background</label>
+          <div class="gradient-presets" id="blogGradientPresets"></div>
+        </div>
+      </div>
+
       <!-- Shared Text Overlay & Style Controls -->
-      <div class="form-group">
+      <div class="form-group" id="sharedTextGroup">
         <label class="form-label" for="slideTextInput">
           Text on Photo / GIF / Slide (Optional for photos, required for Text Slide)
         </label>
@@ -192,7 +236,7 @@
         </div>
         <div>
           <label class="form-label" for="slideDuration">Custom Slide Duration (sec)</label>
-          <input type="number" class="input" id="slideDuration" min="2" max="120" placeholder="Default (uses TV setting)" />
+          <input type="number" class="input" id="slideDuration" min="2" max="300" placeholder="Default (auto for Blog)" />
         </div>
       </div>
 
@@ -358,8 +402,31 @@
       </div>
       <input type="hidden" id="editSlideId" />
       <div class="form-group">
-        <label class="form-label" for="editText">Text</label>
+        <label class="form-label" for="editText" id="editTextLabel">Text</label>
         <textarea class="textarea" id="editText"></textarea>
+      </div>
+      <div id="editBlogFields" hidden>
+        <div class="form-group">
+          <label class="form-label" for="editBlogBody">Blog Full Scrolling Text</label>
+          <textarea class="textarea" id="editBlogBody" style="min-height: 110px;"></textarea>
+        </div>
+        <div class="form-row form-group">
+          <div>
+            <label class="form-label" for="editBlogLayout">Blog Layout</label>
+            <select class="select" id="editBlogLayout">
+              <option value="split">Image Left + Sticky Purpose &amp; Scroll Right</option>
+              <option value="stacked">Image Background + Sticky Purpose &amp; Scroll</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" for="editBlogSpeed">Scroll Speed</label>
+            <select class="select" id="editBlogSpeed">
+              <option value="slow">Slow (Dhire-dhire)</option>
+              <option value="medium">Medium</option>
+              <option value="fast">Fast</option>
+            </select>
+          </div>
+        </div>
       </div>
       <div class="form-row-3 form-group">
         <div>
@@ -395,7 +462,7 @@
         </div>
         <div>
           <label class="form-label" for="editDuration">Duration (sec)</label>
-          <input type="number" class="input" id="editDuration" min="2" max="120" placeholder="Default" />
+          <input type="number" class="input" id="editDuration" min="2" max="300" placeholder="Default" />
         </div>
       </div>
       <div style="margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px;">

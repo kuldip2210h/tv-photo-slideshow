@@ -109,6 +109,8 @@ function normalizeState(parsed) {
         url: slide.url || null,
         originalName: slide.originalName || 'Media',
         text: slide.text || '',
+        blogBody: typeof slide.blogBody === 'string' ? slide.blogBody : '',
+        blogStyle: sanitizeBlogStyle(slide.blogStyle || {}),
         textStyle: sanitizeTextStyle(slide.textStyle || {}),
         duration: slide.duration || null,
         createdAt: slide.createdAt || new Date().toISOString()
@@ -478,6 +480,15 @@ function sanitizeTextStyle(raw = {}) {
     bgGradient: typeof raw.bgGradient === 'string' && /^[a-zA-Z0-9#(),.\s%-]+$/.test(raw.bgGradient.trim())
       ? raw.bgGradient.trim()
       : 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%)'
+  };
+}
+
+function sanitizeBlogStyle(raw = {}) {
+  const validLayouts = ['split', 'stacked'];
+  const validSpeeds = ['slow', 'medium', 'fast'];
+  return {
+    layout: validLayouts.includes(raw.layout) ? raw.layout : 'split',
+    scrollSpeed: validSpeeds.includes(raw.scrollSpeed) ? raw.scrollSpeed : 'slow'
   };
 }
 
@@ -959,6 +970,8 @@ app.post('/api/library/assign', requireStudioAuth, asyncHandler(async (req, res)
         url: item.url,
         originalName: item.originalName,
         text: item.text || '',
+        blogBody: item.blogBody || '',
+        blogStyle: sanitizeBlogStyle(item.blogStyle || {}),
         textStyle: sanitizeTextStyle(item.textStyle || {}),
         duration: item.duration || null,
         active: true,
@@ -980,6 +993,8 @@ app.post('/api/library/assign', requireStudioAuth, asyncHandler(async (req, res)
           url: item.url,
           originalName: item.originalName,
           text: item.text || '',
+          blogBody: item.blogBody || '',
+          blogStyle: sanitizeBlogStyle(item.blogStyle || {}),
           textStyle: sanitizeTextStyle(item.textStyle || {}),
           duration: item.duration || null,
           active: true,
@@ -1029,6 +1044,8 @@ app.post('/api/library/toggle-tv', requireStudioAuth, asyncHandler(async (req, r
         url: item.url,
         originalName: item.originalName,
         text: item.text || '',
+        blogBody: item.blogBody || '',
+        blogStyle: sanitizeBlogStyle(item.blogStyle || {}),
         textStyle: sanitizeTextStyle(item.textStyle || {}),
         duration: item.duration || null,
         active: true,
@@ -1225,9 +1242,25 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
     }
   }
 
+  let parsedBlogStyle = {};
+  if (req.body.blogStyle) {
+    try {
+      parsedBlogStyle = typeof req.body.blogStyle === 'string'
+        ? JSON.parse(req.body.blogStyle)
+        : req.body.blogStyle;
+    } catch {
+      parsedBlogStyle = {};
+    }
+  }
+
+  const isBlog = req.body.type === 'blog';
   const text = typeof req.body.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+  const blogBody = typeof req.body.blogBody === 'string' ? req.body.blogBody.trim().slice(0, 10000) : '';
+  if (isBlog && !text && !blogBody) {
+    return res.status(400).json({ error: 'Please write a Purpose or Blog text.' });
+  }
   const durationVal = req.body.duration ? Number(req.body.duration) : null;
-  const duration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 120 ? durationVal : null;
+  const duration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 300 ? durationVal : null;
   const showNow = req.body.showNow === 'true' || req.body.showNow === true;
 
   const state = await readState();
@@ -1242,10 +1275,12 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
 
     const libItem = {
       id: crypto.randomUUID(),
-      type: detectMediaType(uniqueName, file.mimetype),
+      type: isBlog ? 'blog' : detectMediaType(uniqueName, file.mimetype),
       url: `/uploads/${uniqueName}`,
       originalName: path.basename(file.originalname || uniqueName),
       text,
+      blogBody: isBlog ? blogBody : '',
+      blogStyle: sanitizeBlogStyle(parsedBlogStyle),
       textStyle: sanitizeTextStyle(parsedStyle),
       duration,
       createdAt: new Date().toISOString()
@@ -1265,6 +1300,8 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
       url: item.url,
       originalName: item.originalName,
       text: item.text,
+      blogBody: item.blogBody || '',
+      blogStyle: sanitizeBlogStyle(item.blogStyle || {}),
       textStyle: sanitizeTextStyle(item.textStyle),
       duration: item.duration,
       active: true,
@@ -1302,35 +1339,45 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
 
 app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { url, type, text, textStyle, duration, showNow, tvId, tvIds } = req.body || {};
+  const { url, type, text, blogBody: rawBlogBody, blogStyle, textStyle, duration, showNow, tvId, tvIds } = req.body || {};
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 1000) : '';
+  const cleanBlogBody = typeof rawBlogBody === 'string' ? rawBlogBody.trim().slice(0, 10000) : '';
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
 
-  const isTextSlide = type === 'text' || (!cleanUrl && cleanText.length > 0);
+  const isBlog = type === 'blog';
+  const isTextSlide = !isBlog && (type === 'text' || (!cleanUrl && cleanText.length > 0));
 
-  if (!isTextSlide) {
+  if (cleanUrl) {
     const validLocal = cleanUrl.startsWith('/uploads/') && !cleanUrl.includes('..');
-    if (!cleanUrl || (!validLocal && !isValidHttpUrl(cleanUrl))) {
+    if (!validLocal && !isValidHttpUrl(cleanUrl)) {
       return res.status(400).json({ error: 'Provide a valid http/https image or GIF URL.' });
     }
+  } else if (!isTextSlide && !isBlog) {
+    return res.status(400).json({ error: 'Provide a valid http/https image or GIF URL.' });
   }
 
   if (isTextSlide && !cleanText) {
     return res.status(400).json({ error: 'Please write some text for the text slide.' });
   }
+  if (isBlog && !cleanText && !cleanBlogBody) {
+    return res.status(400).json({ error: 'Please enter a Purpose / Title or Blog content.' });
+  }
 
   const durationVal = duration ? Number(duration) : null;
-  const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 120 ? durationVal : null;
+  const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 300 ? durationVal : null;
 
   const state = await readState();
   const targetTvIds = parseTargetTvIds(tvIds, tvId, state, true);
 
+  const slideType = isBlog ? 'blog' : (isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)));
   const libItem = {
     id: crypto.randomUUID(),
-    type: isTextSlide ? 'text' : (type === 'gif' ? 'gif' : detectMediaType(cleanUrl)),
-    url: isTextSlide ? null : cleanUrl,
-    originalName: isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL',
+    type: slideType,
+    url: isTextSlide ? null : (cleanUrl || null),
+    originalName: isBlog ? (cleanText || 'Blog Post') : (isTextSlide ? 'Text Slide' : cleanUrl.split('/').pop()?.split('?')[0] || 'Media URL'),
     text: cleanText,
+    blogBody: isBlog ? cleanBlogBody : '',
+    blogStyle: sanitizeBlogStyle(blogStyle || {}),
     textStyle: sanitizeTextStyle(textStyle || (isTextSlide ? { position: 'center', size: 'large' } : {})),
     duration: validDuration,
     createdAt: new Date().toISOString()
@@ -1348,6 +1395,8 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
       url: libItem.url,
       originalName: libItem.originalName,
       text: libItem.text,
+      blogBody: libItem.blogBody,
+      blogStyle: sanitizeBlogStyle(libItem.blogStyle),
       textStyle: sanitizeTextStyle(libItem.textStyle),
       duration: libItem.duration,
       active: true,
@@ -1404,18 +1453,34 @@ app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =>
   if (typeof updates.text === 'string') {
     current.text = updates.text.trim().slice(0, 1000);
   }
+  if (typeof updates.blogBody === 'string') {
+    current.blogBody = updates.blogBody.trim().slice(0, 10000);
+  }
+  if (updates.blogStyle && typeof updates.blogStyle === 'object') {
+    current.blogStyle = sanitizeBlogStyle({ ...(current.blogStyle || {}), ...updates.blogStyle });
+  }
   if (updates.textStyle && typeof updates.textStyle === 'object') {
     current.textStyle = sanitizeTextStyle({ ...current.textStyle, ...updates.textStyle });
   }
   if (updates.duration !== undefined) {
     const d = updates.duration === null || updates.duration === '' ? null : Number(updates.duration);
-    current.duration = Number.isFinite(d) && d >= 2 && d <= 120 ? d : null;
+    current.duration = Number.isFinite(d) && d >= 2 && d <= 300 ? d : null;
   }
   if (typeof updates.active === 'boolean') {
     current.active = updates.active;
   }
 
   tv.slides[idx] = current;
+  if (current.libraryId) {
+    const libItem = state.library.find((l) => l.id === current.libraryId);
+    if (libItem) {
+      libItem.text = current.text;
+      libItem.blogBody = current.blogBody || '';
+      libItem.blogStyle = sanitizeBlogStyle(current.blogStyle || {});
+      libItem.textStyle = sanitizeTextStyle(current.textStyle || {});
+      libItem.duration = current.duration;
+    }
+  }
   const savedState = await writeState(state);
   broadcastEvent('state', { version: savedState.version, tvs: savedState.tvs });
 
@@ -1608,10 +1673,12 @@ app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
       tvObj.slides.push({
         id,
         libraryId: s.libraryId || null,
-        type: ['image', 'gif', 'text'].includes(s.type) ? s.type : 'image',
+        type: ['image', 'gif', 'text', 'blog'].includes(s.type) ? s.type : 'image',
         url: validUrl,
         originalName: typeof s.originalName === 'string' ? s.originalName : 'Restored Slide',
         text: typeof s.text === 'string' ? s.text.slice(0, 1000) : '',
+        blogBody: typeof s.blogBody === 'string' ? s.blogBody.slice(0, 10000) : '',
+        blogStyle: sanitizeBlogStyle(s.blogStyle || {}),
         textStyle: sanitizeTextStyle(s.textStyle || {}),
         duration: Number.isFinite(Number(s.duration)) ? Number(s.duration) : null,
         active: s.active !== false,
