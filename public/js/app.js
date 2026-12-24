@@ -382,13 +382,20 @@ function renderPreview() {
     viewport.className = 'blog-scroll-viewport';
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
-    const previewLines = bodyText.replaceAll('\r\n', '\n').split('\n').filter((x) => x.trim()).slice(0, 6);
-    previewLines.forEach((ln, i) => {
-      const div = document.createElement('div');
-      div.className = `blog-line ${i === 1 || (previewLines.length === 1 && i === 0) ? 'reading' : i === 0 ? 'read' : ''}`;
-      div.textContent = ln;
-      track.appendChild(div);
+    const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 36);
+    const pEl = document.createElement('p');
+    pEl.className = 'blog-paragraph';
+    const readingWordIdx = Math.min(3, Math.max(0, previewWords.length - 1));
+    previewWords.forEach((w, i) => {
+      const span = document.createElement('span');
+      span.className = `blog-word ${i === readingWordIdx ? 'reading' : i < readingWordIdx ? 'read' : ''}`;
+      span.textContent = w;
+      pEl.appendChild(span);
+      if (i < previewWords.length - 1) {
+        pEl.appendChild(document.createTextNode(' '));
+      }
     });
+    track.appendChild(pEl);
     viewport.appendChild(track);
     textPane.appendChild(viewport);
 

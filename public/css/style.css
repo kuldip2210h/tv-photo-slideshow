@@ -1260,28 +1260,33 @@ button, input, select, textarea {
   will-change: transform;
 }
 
-.blog-line {
-  padding: 6px 14px;
-  margin: 4px 0;
-  border-radius: 10px;
-  border-left: 4px solid transparent;
-  opacity: 0.4;
-  transform: scale(0.99);
-  transform-origin: left center;
-  transition: opacity 0.5s ease, background 0.5s ease, border-color 0.5s ease, transform 0.5s ease, text-shadow 0.5s ease;
+.blog-paragraph {
+  margin: 0 0 18px;
+  padding: 2px 6px;
 }
 
-.blog-line.read {
-  opacity: 0.5;
+.blog-word {
+  display: inline-block;
+  padding: 2px 7px;
+  margin: 2px 2px;
+  border-radius: 7px;
+  font-weight: 600;
+  opacity: 0.42;
+  transform: scale(1);
+  transform-origin: center center;
+  transition: opacity 0.25s ease, color 0.25s ease, background 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
 }
 
-.blog-line.reading {
+.blog-word.read {
+  opacity: 0.8;
+}
+
+.blog-word.reading {
   opacity: 1;
-  font-weight: 700;
-  background: linear-gradient(90deg, rgba(56, 189, 248, 0.28), rgba(99, 102, 241, 0.16) 75%, transparent);
-  border-left-color: #38bdf8;
-  transform: scale(1.015);
-  text-shadow: 0 2px 16px rgba(56, 189, 248, 0.45);
+  color: #ffffff;
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  box-shadow: 0 2px 14px rgba(56, 189, 248, 0.65);
+  transform: scale(1.07);
 }
 
 .blog-line-spacer {
@@ -1310,10 +1315,14 @@ button, input, select, textarea {
   line-height: 1.4;
   padding: 6px 0 14px;
 }
-.preview-frame .blog-line {
-  padding: 2px 6px;
-  margin: 2px 0;
-  border-left-width: 2px;
+.preview-frame .blog-paragraph {
+  margin: 0 0 6px;
+  padding: 1px 2px;
+}
+.preview-frame .blog-word {
+  padding: 1px 3px;
+  margin: 1px;
+  border-radius: 4px;
 }
 
 @media (max-width: 720px) {

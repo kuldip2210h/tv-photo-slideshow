@@ -104,61 +104,58 @@ function getActiveSlides() {
   return (player.slides || []).filter((s) => s.active !== false);
 }
 
-function splitBlogIntoLines(rawText, maxChars = 72) {
-  const paragraphs = String(rawText || '').replaceAll('\r\n', '\n').split('\n');
-  const lines = [];
-  for (const para of paragraphs) {
+function parseBlogParagraphs(rawText) {
+  const rawParagraphs = String(rawText || '').replaceAll('\r\n', '\n').split('\n');
+  const blocks = [];
+  for (const para of rawParagraphs) {
     const trimmed = para.trim();
     if (!trimmed) {
-      lines.push({ text: '', isBlank: true });
+      blocks.push({ isBlank: true, words: [] });
       continue;
     }
-    if (trimmed.length <= maxChars) {
-      lines.push({ text: trimmed, isBlank: false });
-      continue;
-    }
-    const words = trimmed.split(/\s+/);
-    let current = '';
-    for (const w of words) {
-      if (!current) {
-        current = w;
-      } else if ((current + ' ' + w).length <= maxChars) {
-        current += ' ' + w;
-      } else {
-        lines.push({ text: current, isBlank: false });
-        current = w;
-      }
-    }
-    if (current) {
-      lines.push({ text: current, isBlank: false });
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    if (words.length > 0) {
+      blocks.push({ isBlank: false, words });
     }
   }
-  return lines;
+  return blocks;
 }
 
-function getLineReadingMs(text, speed = 'slow') {
-  const len = text.length;
-  if (speed === 'fast') return Math.max(1100, 700 + len * 22);
-  if (speed === 'medium') return Math.max(1700, 1000 + len * 34);
-  return Math.max(2500, 1500 + len * 54);
+function getWordReadingMs(word, speed = 'slow') {
+  const cleanLen = Math.min(word.length, 14);
+  const endsSentence = /[.!?]["')\]]*$/.test(word);
+  const hasPause = /[,;:\u2014-]["')\]]*$/.test(word);
+
+  if (speed === 'fast') {
+    return Math.max(180, 150 + cleanLen * 14) + (endsSentence ? 150 : hasPause ? 80 : 0);
+  }
+  if (speed === 'medium') {
+    return Math.max(280, 230 + cleanLen * 20) + (endsSentence ? 240 : hasPause ? 120 : 0);
+  }
+  // slow (default): steady read-aloud word-by-word pace
+  return Math.max(420, 340 + cleanLen * 32) + (endsSentence ? 380 : hasPause ? 200 : 0);
 }
 
 function computeBlogReadingPlan(slide) {
-  const lines = splitBlogIntoLines(slide.blogBody || '');
+  const blocks = parseBlogParagraphs(slide.blogBody || '');
   const speed = slide.blogStyle?.scrollSpeed || 'slow';
   const timeline = [];
   let totalMs = 0;
+  let wordIndex = 0;
 
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].isBlank) continue;
-    const ms = getLineReadingMs(lines[i].text, speed);
-    timeline.push({ lineIndex: i, startMs: totalMs, endMs: totalMs + ms });
-    totalMs += ms;
+  for (const block of blocks) {
+    if (block.isBlank) continue;
+    for (const word of block.words) {
+      const ms = getWordReadingMs(word, speed);
+      timeline.push({ wordIndex, startMs: totalMs, endMs: totalMs + ms });
+      totalMs += ms;
+      wordIndex += 1;
+    }
   }
 
-  // Add brief 1.5s ending pause after last line
+  // Add brief 1.5s ending pause after last word
   totalMs = Math.max(8000, totalMs + 1500);
-  return { lines, timeline, totalMs };
+  return { blocks, timeline, totalMs };
 }
 
 function computeBlogScrollSeconds(slide) {
@@ -215,23 +212,32 @@ function buildSlideElement(slide) {
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
 
-    const lineElements = [];
-    plan.lines.forEach((lineObj, idx) => {
-      if (lineObj.isBlank) {
+    const wordElements = [];
+    let wordCounter = 0;
+    plan.blocks.forEach((block) => {
+      if (block.isBlank) {
         const spacer = document.createElement('div');
         spacer.className = 'blog-line-spacer';
         track.appendChild(spacer);
-        lineElements.push(null);
-      } else {
-        const lineDiv = document.createElement('div');
-        lineDiv.className = 'blog-line';
-        if (idx === (plan.timeline[0]?.lineIndex ?? -1)) {
-          lineDiv.classList.add('reading');
-        }
-        lineDiv.textContent = lineObj.text;
-        track.appendChild(lineDiv);
-        lineElements.push(lineDiv);
+        return;
       }
+      const pEl = document.createElement('p');
+      pEl.className = 'blog-paragraph';
+      block.words.forEach((word, wIdx) => {
+        const span = document.createElement('span');
+        span.className = 'blog-word';
+        if (wordCounter === 0) {
+          span.classList.add('reading');
+        }
+        span.textContent = word;
+        pEl.appendChild(span);
+        if (wIdx < block.words.length - 1) {
+          pEl.appendChild(document.createTextNode(' '));
+        }
+        wordElements.push(span);
+        wordCounter += 1;
+      });
+      track.appendChild(pEl);
     });
 
     viewport.appendChild(track);
@@ -239,7 +245,7 @@ function buildSlideElement(slide) {
 
     container.appendChild(textPane);
     layer.appendChild(container);
-    layer._blogPlan = { ...plan, viewport, track, lineElements };
+    layer._blogPlan = { ...plan, viewport, track, wordElements };
     return layer;
   }
 
@@ -363,7 +369,7 @@ async function showSlideAt(index) {
     const bp = nextLayer._blogPlan;
     const scale = bp.totalMs > 0 ? (player.currentDurationMs / bp.totalMs) : 1;
     const scaledTimeline = bp.timeline.map((t) => ({
-      lineIndex: t.lineIndex,
+      wordIndex: t.wordIndex,
       startMs: t.startMs * scale,
       endMs: t.endMs * scale
     }));
@@ -372,9 +378,9 @@ async function showSlideAt(index) {
     activeBlogController = {
       viewport: bp.viewport,
       track: bp.track,
-      lineElements: bp.lineElements,
+      wordElements: bp.wordElements,
       timeline: scaledTimeline,
-      activeIdx: scaledTimeline[0]?.lineIndex ?? -1,
+      activeIdx: scaledTimeline[0]?.wordIndex ?? -1,
       currentY: initialY,
       targetY: initialY
     };
@@ -422,26 +428,26 @@ function updateBlogTeleprompter(elapsed) {
     }
   }
 
-  const nextLineIdx = currentItem.lineIndex;
-  if (nextLineIdx !== ctrl.activeIdx) {
-    ctrl.activeIdx = nextLineIdx;
-    ctrl.lineElements.forEach((el, idx) => {
+  const nextWordIdx = currentItem.wordIndex;
+  if (nextWordIdx !== ctrl.activeIdx) {
+    ctrl.activeIdx = nextWordIdx;
+    ctrl.wordElements.forEach((el, idx) => {
       if (!el) return;
-      el.classList.toggle('reading', idx === nextLineIdx);
-      el.classList.toggle('read', idx < nextLineIdx);
+      el.classList.toggle('reading', idx === nextWordIdx);
+      el.classList.toggle('read', idx < nextWordIdx);
     });
   }
 
-  const activeEl = ctrl.lineElements[nextLineIdx];
+  const activeEl = ctrl.wordElements[nextWordIdx];
   if (activeEl) {
     const vpHeight = ctrl.viewport.clientHeight || 360;
-    const lineCenter = activeEl.offsetTop + activeEl.offsetHeight / 2;
-    const idealY = Math.round(vpHeight * 0.36 - lineCenter);
+    const wordCenter = activeEl.offsetTop + activeEl.offsetHeight / 2;
+    const idealY = Math.round(vpHeight * 0.36 - wordCenter);
     const maxStartY = Math.round(vpHeight * 0.14);
     ctrl.targetY = Math.min(maxStartY, idealY);
   }
 
-  ctrl.currentY += (ctrl.targetY - ctrl.currentY) * 0.055;
+  ctrl.currentY += (ctrl.targetY - ctrl.currentY) * 0.06;
   ctrl.track.style.transform = `translateY(${ctrl.currentY.toFixed(2)}px)`;
 }
 
