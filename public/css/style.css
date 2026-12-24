@@ -1272,9 +1272,9 @@ button, input, select, textarea {
 
 .blog-char {
   display: inline;
-  opacity: 0.3;
+  opacity: 0.34;
   border-radius: 3px;
-  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, text-shadow 0.14s ease;
+  transition: opacity 0.22s ease, color 0.22s ease, background 0.22s ease, box-shadow 0.22s ease, text-shadow 0.22s ease;
 }
 
 .blog-char.read {

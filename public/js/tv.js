@@ -126,13 +126,13 @@ function getCharReadingMs(ch, speed = 'slow', isWordEnd = false) {
   const isPause = /[,;:\u2014-]/.test(ch);
 
   if (speed === 'fast') {
-    return 55 + (isWordEnd ? 40 : 0) + (isSentenceEnd ? 150 : isPause ? 80 : 0);
+    return 100 + (isWordEnd ? 90 : 0) + (isSentenceEnd ? 260 : isPause ? 150 : 0);
   }
   if (speed === 'medium') {
-    return 95 + (isWordEnd ? 70 : 0) + (isSentenceEnd ? 230 : isPause ? 130 : 0);
+    return 175 + (isWordEnd ? 155 : 0) + (isSentenceEnd ? 450 : isPause ? 260 : 0);
   }
-  // slow (default): steady character-by-character teleprompter (A -> b -> c -> d ...)
-  return 150 + (isWordEnd ? 110 : 0) + (isSentenceEnd ? 360 : isPause ? 200 : 0);
+  // slow (default): calm human-readable letter-by-letter pace
+  return 280 + (isWordEnd ? 260 : 0) + (isSentenceEnd ? 800 : isPause ? 450 : 0);
 }
 
 function computeBlogReadingPlan(slide) {
@@ -367,7 +367,8 @@ async function showSlideAt(index) {
   tvCounter.textContent = `${index + 1} / ${activeSlides.length}`;
 
   const defaultSec = slide.type === 'blog' ? computeBlogScrollSeconds(slide) : (Number(player.settings.duration) || 6);
-  const sec = Number(slide.duration) || defaultSec;
+  const rawDuration = Number(slide.duration) || 0;
+  const sec = slide.type === 'blog' ? Math.max(rawDuration, defaultSec) : (rawDuration || defaultSec);
   player.currentDurationMs = Math.max(2000, sec * 1000);
   player.remainingMs = player.currentDurationMs;
   player.slideStartTime = performance.now();
