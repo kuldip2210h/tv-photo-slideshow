@@ -1252,27 +1252,40 @@ button, input, select, textarea {
 .blog-scroll-track {
   position: relative;
   color: inherit;
-  white-space: pre-line;
   word-break: break-word;
-  line-height: 1.65;
+  line-height: 1.55;
   font-weight: 500;
-  font-size: clamp(1rem, 2.1vw, 1.75rem);
-  padding: 16px 0 48px;
-  animation: blogScrollUp var(--blog-scroll-sec, 28s) linear infinite;
+  font-size: clamp(1rem, 2.05vw, 1.7rem);
+  padding: 18px 0 60px;
   will-change: transform;
 }
 
-.tv-body.is-paused .blog-scroll-track {
-  animation-play-state: paused;
+.blog-line {
+  padding: 6px 14px;
+  margin: 4px 0;
+  border-radius: 10px;
+  border-left: 4px solid transparent;
+  opacity: 0.4;
+  transform: scale(0.99);
+  transform-origin: left center;
+  transition: opacity 0.5s ease, background 0.5s ease, border-color 0.5s ease, transform 0.5s ease, text-shadow 0.5s ease;
 }
 
-@keyframes blogScrollUp {
-  0% {
-    transform: translateY(var(--blog-start-px, 140px));
-  }
-  100% {
-    transform: translateY(calc(-100% + 60px));
-  }
+.blog-line.read {
+  opacity: 0.5;
+}
+
+.blog-line.reading {
+  opacity: 1;
+  font-weight: 700;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.28), rgba(99, 102, 241, 0.16) 75%, transparent);
+  border-left-color: #38bdf8;
+  transform: scale(1.015);
+  text-shadow: 0 2px 16px rgba(56, 189, 248, 0.45);
+}
+
+.blog-line-spacer {
+  height: 0.85em;
 }
 
 /* Preview scale adjustments for small preview box */
@@ -1293,10 +1306,14 @@ button, input, select, textarea {
   padding: 0 10px;
 }
 .preview-frame .blog-scroll-track {
-  --blog-start-px: 45px;
   font-size: 0.72rem;
-  line-height: 1.45;
-  padding: 8px 0 14px;
+  line-height: 1.4;
+  padding: 6px 0 14px;
+}
+.preview-frame .blog-line {
+  padding: 2px 6px;
+  margin: 2px 0;
+  border-left-width: 2px;
 }
 
 @media (max-width: 720px) {

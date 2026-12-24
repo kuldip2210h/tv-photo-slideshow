@@ -382,8 +382,13 @@ function renderPreview() {
     viewport.className = 'blog-scroll-viewport';
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
-    track.style.setProperty('--blog-scroll-sec', `${speedSec}s`);
-    track.textContent = bodyText;
+    const previewLines = bodyText.replaceAll('\r\n', '\n').split('\n').filter((x) => x.trim()).slice(0, 6);
+    previewLines.forEach((ln, i) => {
+      const div = document.createElement('div');
+      div.className = `blog-line ${i === 1 || (previewLines.length === 1 && i === 0) ? 'reading' : i === 0 ? 'read' : ''}`;
+      div.textContent = ln;
+      track.appendChild(div);
+    });
     viewport.appendChild(track);
     textPane.appendChild(viewport);
 
