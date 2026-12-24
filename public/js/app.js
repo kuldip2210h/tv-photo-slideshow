@@ -55,6 +55,7 @@ const blogUrlInput = document.getElementById('blogUrlInput');
 const blogPurposeInput = document.getElementById('blogPurposeInput');
 const blogBodyInput = document.getElementById('blogBodyInput');
 const blogLayoutSelect = document.getElementById('blogLayoutSelect');
+const blogReadModeSelect = document.getElementById('blogReadModeSelect');
 const blogSpeedSelect = document.getElementById('blogSpeedSelect');
 const blogGradientPresetsEl = document.getElementById('blogGradientPresets');
 const sharedTextGroup = document.getElementById('sharedTextGroup');
@@ -122,6 +123,7 @@ const editText = document.getElementById('editText');
 const editBlogFields = document.getElementById('editBlogFields');
 const editBlogBody = document.getElementById('editBlogBody');
 const editBlogLayout = document.getElementById('editBlogLayout');
+const editBlogReadMode = document.getElementById('editBlogReadMode');
 const editBlogSpeed = document.getElementById('editBlogSpeed');
 const editPosition = document.getElementById('editPosition');
 const editSize = document.getElementById('editSize');
@@ -378,31 +380,59 @@ function renderPreview() {
     purposeEl.textContent = purpose;
     textPane.appendChild(purposeEl);
 
+    const readMode = blogReadModeSelect.value || 'char';
     const viewport = document.createElement('div');
     viewport.className = 'blog-scroll-viewport';
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
-    const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 32);
-    const pEl = document.createElement('p');
-    pEl.className = 'blog-paragraph';
-    const readingCharIdx = Math.min(12, Math.max(0, previewWords.join('').length - 1));
-    let cIdx = 0;
-    previewWords.forEach((w, wIdx) => {
-      const wrap = document.createElement('span');
-      wrap.className = 'blog-word-wrap';
-      Array.from(w).forEach((ch) => {
-        const span = document.createElement('span');
-        span.className = `blog-char ${cIdx === readingCharIdx ? 'reading' : cIdx < readingCharIdx ? 'read' : ''}`;
-        span.textContent = ch;
-        wrap.appendChild(span);
-        cIdx += 1;
+
+    if (readMode === 'paragraph') {
+      const previewParas = bodyText.replaceAll('\r\n', '\n').split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 4);
+      const readingParaIdx = previewParas.length > 1 ? 1 : 0;
+      previewParas.forEach((para, idx) => {
+        const pEl = document.createElement('p');
+        pEl.className = `blog-para-block ${idx === readingParaIdx ? 'reading' : idx < readingParaIdx ? 'read' : ''}`;
+        pEl.textContent = para;
+        track.appendChild(pEl);
       });
-      pEl.appendChild(wrap);
-      if (wIdx < previewWords.length - 1) {
-        pEl.appendChild(document.createTextNode(' '));
-      }
-    });
-    track.appendChild(pEl);
+    } else if (readMode === 'word') {
+      const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 32);
+      const pEl = document.createElement('p');
+      pEl.className = 'blog-paragraph';
+      const readingWordIdx = Math.min(3, Math.max(0, previewWords.length - 1));
+      previewWords.forEach((w, wIdx) => {
+        const span = document.createElement('span');
+        span.className = `blog-word ${wIdx === readingWordIdx ? 'reading' : wIdx < readingWordIdx ? 'read' : ''}`;
+        span.textContent = w;
+        pEl.appendChild(span);
+        if (wIdx < previewWords.length - 1) {
+          pEl.appendChild(document.createTextNode(' '));
+        }
+      });
+      track.appendChild(pEl);
+    } else {
+      const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 32);
+      const pEl = document.createElement('p');
+      pEl.className = 'blog-paragraph';
+      const readingCharIdx = Math.min(12, Math.max(0, previewWords.join('').length - 1));
+      let cIdx = 0;
+      previewWords.forEach((w, wIdx) => {
+        const wrap = document.createElement('span');
+        wrap.className = 'blog-word-wrap';
+        Array.from(w).forEach((ch) => {
+          const span = document.createElement('span');
+          span.className = `blog-char ${cIdx === readingCharIdx ? 'reading' : cIdx < readingCharIdx ? 'read' : ''}`;
+          span.textContent = ch;
+          wrap.appendChild(span);
+          cIdx += 1;
+        });
+        pEl.appendChild(wrap);
+        if (wIdx < previewWords.length - 1) {
+          pEl.appendChild(document.createTextNode(' '));
+        }
+      });
+      track.appendChild(pEl);
+    }
     viewport.appendChild(track);
     textPane.appendChild(viewport);
 
@@ -906,6 +936,7 @@ async function submitSlide() {
       const blogUrl = blogUrlInput.value.trim();
       const blogStyle = {
         layout: blogLayoutSelect.value || 'split',
+        readMode: blogReadModeSelect.value || 'char',
         scrollSpeed: blogSpeedSelect.value || 'slow'
       };
       if (!purpose && !blogBody) {
@@ -1105,6 +1136,7 @@ function openEditModal(slide) {
   if (isBlog) {
     editBlogBody.value = slide.blogBody || '';
     editBlogLayout.value = slide.blogStyle?.layout || 'split';
+    editBlogReadMode.value = slide.blogStyle?.readMode || 'char';
     editBlogSpeed.value = slide.blogStyle?.scrollSpeed || 'slow';
   }
   editText.value = slide.text || '';
@@ -1138,6 +1170,7 @@ async function saveSlideEdit() {
     payload.blogBody = editBlogBody.value;
     payload.blogStyle = {
       layout: editBlogLayout.value,
+      readMode: editBlogReadMode.value,
       scrollSpeed: editBlogSpeed.value
     };
   }
@@ -1637,7 +1670,7 @@ dropzone.addEventListener('drop', (e) => {
   handleFilesSelected(e.dataTransfer.files);
 });
 
-[mediaUrlInput, slideTextInput, textPosition, textSize, textBackdrop, textColor, blogUrlInput, blogPurposeInput, blogBodyInput, blogLayoutSelect, blogSpeedSelect].forEach((el) => {
+[mediaUrlInput, slideTextInput, textPosition, textSize, textBackdrop, textColor, blogUrlInput, blogPurposeInput, blogBodyInput, blogLayoutSelect, blogReadModeSelect, blogSpeedSelect].forEach((el) => {
   el.addEventListener('input', renderPreview);
   el.addEventListener('change', renderPreview);
 });

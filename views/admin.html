@@ -166,18 +166,26 @@
           <label class="form-label" for="blogBodyInput">Full Blog Text (Scrolls Slowly Bottom → Top Under Purpose)</label>
           <textarea class="textarea" id="blogBodyInput" style="min-height: 120px;" placeholder="Write full article, description, or message here. It will scroll smoothly from bottom to top..."></textarea>
         </div>
-        <div class="form-row form-group">
+        <div class="form-row-3 form-group">
           <div>
             <label class="form-label" for="blogLayoutSelect">Blog Layout</label>
             <select class="select" id="blogLayoutSelect">
-              <option value="split" selected>Image Left + Sticky Purpose &amp; Scroll Text Right</option>
+              <option value="split" selected>Image Left + Sticky Purpose &amp; Scroll Right</option>
               <option value="stacked">Image Background + Sticky Purpose &amp; Full-Width Scroll</option>
+            </select>
+          </div>
+          <div>
+            <label class="form-label" for="blogReadModeSelect">Highlight Mode</label>
+            <select class="select" id="blogReadModeSelect">
+              <option value="char" selected>Character by Character (A → b → c)</option>
+              <option value="word">Word by Word (1-1 Word)</option>
+              <option value="paragraph">Paragraph by Paragraph (1-1 Para)</option>
             </select>
           </div>
           <div>
             <label class="form-label" for="blogSpeedSelect">Scroll Speed</label>
             <select class="select" id="blogSpeedSelect">
-              <option value="slow" selected>Slow (Dhire-dhire)</option>
+              <option value="slow" selected>Slow (Human Read)</option>
               <option value="medium">Medium</option>
               <option value="fast">Fast</option>
             </select>
@@ -410,7 +418,7 @@
           <label class="form-label" for="editBlogBody">Blog Full Scrolling Text</label>
           <textarea class="textarea" id="editBlogBody" style="min-height: 110px;"></textarea>
         </div>
-        <div class="form-row form-group">
+        <div class="form-row-3 form-group">
           <div>
             <label class="form-label" for="editBlogLayout">Blog Layout</label>
             <select class="select" id="editBlogLayout">
@@ -419,9 +427,17 @@
             </select>
           </div>
           <div>
+            <label class="form-label" for="editBlogReadMode">Highlight Mode</label>
+            <select class="select" id="editBlogReadMode">
+              <option value="char">Character by Character (A → b → c)</option>
+              <option value="word">Word by Word (1-1 Word)</option>
+              <option value="paragraph">Paragraph by Paragraph (1-1 Para)</option>
+            </select>
+          </div>
+          <div>
             <label class="form-label" for="editBlogSpeed">Scroll Speed</label>
             <select class="select" id="editBlogSpeed">
-              <option value="slow">Slow (Dhire-dhire)</option>
+              <option value="slow">Slow (Human Read)</option>
               <option value="medium">Medium</option>
               <option value="fast">Fast</option>
             </select>

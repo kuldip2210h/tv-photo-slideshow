@@ -486,9 +486,11 @@ function sanitizeTextStyle(raw = {}) {
 function sanitizeBlogStyle(raw = {}) {
   const validLayouts = ['split', 'stacked'];
   const validSpeeds = ['slow', 'medium', 'fast'];
+  const validReadModes = ['char', 'word', 'paragraph'];
   return {
     layout: validLayouts.includes(raw.layout) ? raw.layout : 'split',
-    scrollSpeed: validSpeeds.includes(raw.scrollSpeed) ? raw.scrollSpeed : 'slow'
+    scrollSpeed: validSpeeds.includes(raw.scrollSpeed) ? raw.scrollSpeed : 'slow',
+    readMode: validReadModes.includes(raw.readMode) ? raw.readMode : 'char'
   };
 }
 

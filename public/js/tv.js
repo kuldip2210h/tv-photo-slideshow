@@ -135,29 +135,57 @@ function getCharReadingMs(ch, speed = 'slow', isWordEnd = false) {
   return 280 + (isWordEnd ? 260 : 0) + (isSentenceEnd ? 800 : isPause ? 450 : 0);
 }
 
+function computeWordReadingMs(word, speed = 'slow') {
+  const chars = Array.from(word);
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    total += getCharReadingMs(chars[i], speed, i === chars.length - 1);
+  }
+  return total;
+}
+
 function computeBlogReadingPlan(slide) {
   const blocks = parseBlogParagraphs(slide.blogBody || '');
-  const speed = slide.blogStyle?.scrollSpeed || 'slow';
+  const bStyle = slide.blogStyle || {};
+  const speed = bStyle.scrollSpeed || 'slow';
+  const readMode = ['char', 'word', 'paragraph'].includes(bStyle.readMode) ? bStyle.readMode : 'char';
   const timeline = [];
   let totalMs = 0;
-  let charIndex = 0;
+  let itemIndex = 0;
 
   for (const block of blocks) {
     if (block.isBlank) continue;
-    for (const word of block.words) {
-      const chars = Array.from(word);
-      for (let i = 0; i < chars.length; i++) {
-        const ms = getCharReadingMs(chars[i], speed, i === chars.length - 1);
-        timeline.push({ charIndex, startMs: totalMs, endMs: totalMs + ms });
+    if (readMode === 'paragraph') {
+      let paraMs = 0;
+      for (const word of block.words) {
+        paraMs += computeWordReadingMs(word, speed);
+      }
+      timeline.push({ itemIndex, startMs: totalMs, endMs: totalMs + paraMs });
+      totalMs += paraMs;
+      itemIndex += 1;
+    } else if (readMode === 'word') {
+      for (const word of block.words) {
+        const ms = computeWordReadingMs(word, speed);
+        timeline.push({ itemIndex, startMs: totalMs, endMs: totalMs + ms });
         totalMs += ms;
-        charIndex += 1;
+        itemIndex += 1;
+      }
+    } else {
+      for (const word of block.words) {
+        const chars = Array.from(word);
+        for (let i = 0; i < chars.length; i++) {
+          const ms = getCharReadingMs(chars[i], speed, i === chars.length - 1);
+          timeline.push({ itemIndex, startMs: totalMs, endMs: totalMs + ms });
+          totalMs += ms;
+          itemIndex += 1;
+        }
       }
     }
   }
 
-  // Add brief 1.5s ending pause after last character
+  // Add brief 1.5s ending pause after last item
   totalMs = Math.max(8000, totalMs + 1500);
-  return { blocks, timeline, totalMs };
+  return { blocks, readMode, timeline, totalMs };
 }
 
 function computeBlogScrollSeconds(slide) {
@@ -214,8 +242,8 @@ function buildSlideElement(slide) {
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
 
-    const charElements = [];
-    let charCounter = 0;
+    const elements = [];
+    let itemCounter = 0;
     plan.blocks.forEach((block) => {
       if (block.isBlank) {
         const spacer = document.createElement('div');
@@ -224,28 +252,46 @@ function buildSlideElement(slide) {
         return;
       }
       const pEl = document.createElement('p');
-      pEl.className = 'blog-paragraph';
-      block.words.forEach((word, wIdx) => {
-        const wordWrap = document.createElement('span');
-        wordWrap.className = 'blog-word-wrap';
-        const chars = Array.from(word);
-        chars.forEach((ch) => {
-          const chSpan = document.createElement('span');
-          chSpan.className = 'blog-char';
-          if (charCounter === 0) {
-            chSpan.classList.add('reading');
+      pEl.className = plan.readMode === 'paragraph' ? 'blog-para-block' : 'blog-paragraph';
+
+      if (plan.readMode === 'paragraph') {
+        pEl.textContent = block.words.join(' ');
+        if (itemCounter === 0) pEl.classList.add('reading');
+        elements.push(pEl);
+        itemCounter += 1;
+      } else if (plan.readMode === 'word') {
+        block.words.forEach((word, wIdx) => {
+          const wSpan = document.createElement('span');
+          wSpan.className = 'blog-word';
+          if (itemCounter === 0) wSpan.classList.add('reading');
+          wSpan.textContent = word;
+          pEl.appendChild(wSpan);
+          if (wIdx < block.words.length - 1) {
+            pEl.appendChild(document.createTextNode(' '));
           }
-          chSpan.textContent = ch;
-          chSpan._wordWrap = wordWrap;
-          wordWrap.appendChild(chSpan);
-          charElements.push(chSpan);
-          charCounter += 1;
+          elements.push(wSpan);
+          itemCounter += 1;
         });
-        pEl.appendChild(wordWrap);
-        if (wIdx < block.words.length - 1) {
-          pEl.appendChild(document.createTextNode(' '));
-        }
-      });
+      } else {
+        block.words.forEach((word, wIdx) => {
+          const wordWrap = document.createElement('span');
+          wordWrap.className = 'blog-word-wrap';
+          Array.from(word).forEach((ch) => {
+            const chSpan = document.createElement('span');
+            chSpan.className = 'blog-char';
+            if (itemCounter === 0) chSpan.classList.add('reading');
+            chSpan.textContent = ch;
+            chSpan._wordWrap = wordWrap;
+            wordWrap.appendChild(chSpan);
+            elements.push(chSpan);
+            itemCounter += 1;
+          });
+          pEl.appendChild(wordWrap);
+          if (wIdx < block.words.length - 1) {
+            pEl.appendChild(document.createTextNode(' '));
+          }
+        });
+      }
       track.appendChild(pEl);
     });
 
@@ -254,7 +300,7 @@ function buildSlideElement(slide) {
 
     container.appendChild(textPane);
     layer.appendChild(container);
-    layer._blogPlan = { ...plan, viewport, track, charElements };
+    layer._blogPlan = { ...plan, viewport, track, elements };
     return layer;
   }
 
@@ -379,18 +425,19 @@ async function showSlideAt(index) {
     const bp = nextLayer._blogPlan;
     const scale = bp.totalMs > 0 ? (player.currentDurationMs / bp.totalMs) : 1;
     const scaledTimeline = bp.timeline.map((t) => ({
-      charIndex: t.charIndex,
+      itemIndex: t.itemIndex,
       startMs: t.startMs * scale,
       endMs: t.endMs * scale
     }));
     const initialY = Math.round((bp.viewport.clientHeight || 300) * 0.14);
     bp.track.style.transform = `translateY(${initialY}px)`;
     activeBlogController = {
+      readMode: bp.readMode,
       viewport: bp.viewport,
       track: bp.track,
-      charElements: bp.charElements,
+      elements: bp.elements,
       timeline: scaledTimeline,
-      activeIdx: scaledTimeline[0]?.charIndex ?? -1,
+      activeIdx: scaledTimeline[0]?.itemIndex ?? -1,
       currentY: initialY,
       targetY: initialY
     };
@@ -438,40 +485,48 @@ function updateBlogTeleprompter(elapsed) {
     }
   }
 
-  const nextCharIdx = currentItem.charIndex;
-  if (nextCharIdx !== ctrl.activeIdx) {
+  const nextIdx = currentItem.itemIndex;
+  if (nextIdx !== ctrl.activeIdx) {
     const prevIdx = ctrl.activeIdx;
-    ctrl.activeIdx = nextCharIdx;
-    if (prevIdx >= 0 && nextCharIdx > prevIdx && nextCharIdx - prevIdx <= 40) {
-      for (let i = prevIdx; i < nextCharIdx; i++) {
-        const el = ctrl.charElements[i];
+    ctrl.activeIdx = nextIdx;
+    if (prevIdx >= 0 && nextIdx > prevIdx && nextIdx - prevIdx <= 40) {
+      for (let i = prevIdx; i < nextIdx; i++) {
+        const el = ctrl.elements[i];
         if (el) {
           el.classList.remove('reading');
           el.classList.add('read');
         }
       }
-      const nextEl = ctrl.charElements[nextCharIdx];
+      const nextEl = ctrl.elements[nextIdx];
       if (nextEl) {
         nextEl.classList.remove('read');
         nextEl.classList.add('reading');
       }
     } else {
-      ctrl.charElements.forEach((el, idx) => {
+      ctrl.elements.forEach((el, idx) => {
         if (!el) return;
-        el.classList.toggle('reading', idx === nextCharIdx);
-        el.classList.toggle('read', idx < nextCharIdx);
+        el.classList.toggle('reading', idx === nextIdx);
+        el.classList.toggle('read', idx < nextIdx);
       });
     }
   }
 
-  const activeEl = ctrl.charElements[nextCharIdx];
+  const activeEl = ctrl.elements[nextIdx];
   const measureEl = activeEl?._wordWrap || activeEl;
   if (measureEl) {
     const vpHeight = ctrl.viewport.clientHeight || 360;
-    const wordCenter = measureEl.offsetTop + measureEl.offsetHeight / 2;
-    const idealY = Math.round(vpHeight * 0.36 - wordCenter);
     const maxStartY = Math.round(vpHeight * 0.14);
-    ctrl.targetY = Math.min(maxStartY, idealY);
+    if (ctrl.readMode === 'paragraph' && measureEl.offsetHeight > vpHeight * 0.65) {
+      const dur = Math.max(1, currentItem.endMs - currentItem.startMs);
+      const frac = Math.min(1, Math.max(0, (elapsed - currentItem.startMs) / dur));
+      const startY = vpHeight * 0.14 - measureEl.offsetTop;
+      const endY = vpHeight * 0.72 - (measureEl.offsetTop + measureEl.offsetHeight);
+      ctrl.targetY = Math.min(maxStartY, Math.round(startY + (endY - startY) * frac));
+    } else {
+      const itemCenter = measureEl.offsetTop + measureEl.offsetHeight / 2;
+      const idealY = Math.round(vpHeight * 0.36 - itemCenter);
+      ctrl.targetY = Math.min(maxStartY, idealY);
+    }
   }
 
   ctrl.currentY += (ctrl.targetY - ctrl.currentY) * 0.06;
