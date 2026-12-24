@@ -1242,22 +1242,23 @@ button, input, select, textarea {
 .blog-scroll-viewport {
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-height: 120px;
   overflow: hidden;
   padding: 0 clamp(18px, 3vw, 34px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
 }
 
 .blog-scroll-track {
   position: relative;
+  color: inherit;
   white-space: pre-line;
   word-break: break-word;
-  line-height: 1.6;
+  line-height: 1.65;
   font-weight: 500;
   font-size: clamp(1rem, 2.1vw, 1.75rem);
-  padding: 24px 0 40px;
-  animation: blogScrollUp var(--blog-scroll-sec, 26s) linear infinite;
+  padding: 16px 0 48px;
+  animation: blogScrollUp var(--blog-scroll-sec, 28s) linear infinite;
   will-change: transform;
 }
 
@@ -1267,10 +1268,10 @@ button, input, select, textarea {
 
 @keyframes blogScrollUp {
   0% {
-    transform: translateY(85%);
+    transform: translateY(var(--blog-start-px, 140px));
   }
   100% {
-    transform: translateY(-100%);
+    transform: translateY(calc(-100% + 60px));
   }
 }
 
@@ -1288,9 +1289,11 @@ button, input, select, textarea {
   font-size: 0.86rem;
 }
 .preview-frame .blog-scroll-viewport {
+  min-height: 40px;
   padding: 0 10px;
 }
 .preview-frame .blog-scroll-track {
+  --blog-start-px: 45px;
   font-size: 0.72rem;
   line-height: 1.45;
   padding: 8px 0 14px;

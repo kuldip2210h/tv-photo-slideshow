@@ -107,9 +107,9 @@ function getActiveSlides() {
 function computeBlogScrollSeconds(slide) {
   const len = (slide.blogBody || '').length;
   const speed = slide.blogStyle?.scrollSpeed || 'slow';
-  if (speed === 'fast') return Math.min(45, Math.max(10, Math.round(len / 38) + 6));
-  if (speed === 'medium') return Math.min(75, Math.max(14, Math.round(len / 24) + 8));
-  return Math.min(120, Math.max(20, Math.round(len / 14) + 12));
+  if (speed === 'fast') return Math.min(180, Math.max(12, Math.round(len / 55) + 8));
+  if (speed === 'medium') return Math.min(280, Math.max(18, Math.round(len / 36) + 10));
+  return Math.min(420, Math.max(24, Math.round(len / 24) + 12));
 }
 
 function buildSlideElement(slide) {
@@ -261,6 +261,15 @@ async function showSlideAt(index) {
   const prevLayer = tvStage.querySelector('.slide-layer.active');
   const nextLayer = buildSlideElement(slide);
   tvStage.appendChild(nextLayer);
+
+  if (slide.type === 'blog') {
+    const vp = nextLayer.querySelector('.blog-scroll-viewport');
+    const tr = nextLayer.querySelector('.blog-scroll-track');
+    if (vp && tr) {
+      const startPx = Math.max(40, Math.round(vp.clientHeight * 0.42));
+      tr.style.setProperty('--blog-start-px', `${startPx}px`);
+    }
+  }
 
   void nextLayer.offsetWidth;
   nextLayer.classList.add('active');

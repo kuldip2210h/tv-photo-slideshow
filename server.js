@@ -1255,12 +1255,12 @@ app.post('/api/slides/upload', requireStudioAuth, upload.array('files', 30), asy
 
   const isBlog = req.body.type === 'blog';
   const text = typeof req.body.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
-  const blogBody = typeof req.body.blogBody === 'string' ? req.body.blogBody.trim().slice(0, 10000) : '';
+  const blogBody = typeof req.body.blogBody === 'string' ? req.body.blogBody.trim().slice(0, 30000) : '';
   if (isBlog && !text && !blogBody) {
     return res.status(400).json({ error: 'Please write a Purpose or Blog text.' });
   }
   const durationVal = req.body.duration ? Number(req.body.duration) : null;
-  const duration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 300 ? durationVal : null;
+  const duration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 900 ? durationVal : null;
   const showNow = req.body.showNow === 'true' || req.body.showNow === true;
 
   const state = await readState();
@@ -1341,7 +1341,7 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
   res.setHeader('Cache-Control', 'no-store');
   const { url, type, text, blogBody: rawBlogBody, blogStyle, textStyle, duration, showNow, tvId, tvIds } = req.body || {};
   const cleanText = typeof text === 'string' ? text.trim().slice(0, 1000) : '';
-  const cleanBlogBody = typeof rawBlogBody === 'string' ? rawBlogBody.trim().slice(0, 10000) : '';
+  const cleanBlogBody = typeof rawBlogBody === 'string' ? rawBlogBody.trim().slice(0, 30000) : '';
   const cleanUrl = typeof url === 'string' ? url.trim() : '';
 
   const isBlog = type === 'blog';
@@ -1364,7 +1364,7 @@ app.post('/api/slides/url', requireStudioAuth, asyncHandler(async (req, res) => 
   }
 
   const durationVal = duration ? Number(duration) : null;
-  const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 300 ? durationVal : null;
+  const validDuration = Number.isFinite(durationVal) && durationVal >= 2 && durationVal <= 900 ? durationVal : null;
 
   const state = await readState();
   const targetTvIds = parseTargetTvIds(tvIds, tvId, state, true);
@@ -1454,7 +1454,7 @@ app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =>
     current.text = updates.text.trim().slice(0, 1000);
   }
   if (typeof updates.blogBody === 'string') {
-    current.blogBody = updates.blogBody.trim().slice(0, 10000);
+    current.blogBody = updates.blogBody.trim().slice(0, 30000);
   }
   if (updates.blogStyle && typeof updates.blogStyle === 'object') {
     current.blogStyle = sanitizeBlogStyle({ ...(current.blogStyle || {}), ...updates.blogStyle });
@@ -1464,7 +1464,7 @@ app.patch('/api/slides/:id', requireStudioAuth, asyncHandler(async (req, res) =>
   }
   if (updates.duration !== undefined) {
     const d = updates.duration === null || updates.duration === '' ? null : Number(updates.duration);
-    current.duration = Number.isFinite(d) && d >= 2 && d <= 300 ? d : null;
+    current.duration = Number.isFinite(d) && d >= 2 && d <= 900 ? d : null;
   }
   if (typeof updates.active === 'boolean') {
     current.active = updates.active;
@@ -1677,7 +1677,7 @@ app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
         url: validUrl,
         originalName: typeof s.originalName === 'string' ? s.originalName : 'Restored Slide',
         text: typeof s.text === 'string' ? s.text.slice(0, 1000) : '',
-        blogBody: typeof s.blogBody === 'string' ? s.blogBody.slice(0, 10000) : '',
+        blogBody: typeof s.blogBody === 'string' ? s.blogBody.slice(0, 30000) : '',
         blogStyle: sanitizeBlogStyle(s.blogStyle || {}),
         textStyle: sanitizeTextStyle(s.textStyle || {}),
         duration: Number.isFinite(Number(s.duration)) ? Number(s.duration) : null,
