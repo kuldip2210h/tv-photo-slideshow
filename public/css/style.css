@@ -1265,28 +1265,29 @@ button, input, select, textarea {
   padding: 2px 6px;
 }
 
-.blog-word {
+.blog-word-wrap {
   display: inline-block;
-  padding: 2px 7px;
-  margin: 2px 2px;
-  border-radius: 7px;
-  font-weight: 600;
-  opacity: 0.42;
-  transform: scale(1);
-  transform-origin: center center;
-  transition: opacity 0.25s ease, color 0.25s ease, background 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
+  white-space: nowrap;
 }
 
-.blog-word.read {
-  opacity: 0.8;
+.blog-char {
+  display: inline;
+  opacity: 0.3;
+  border-radius: 3px;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, text-shadow 0.14s ease;
 }
 
-.blog-word.reading {
+.blog-char.read {
+  opacity: 1;
+}
+
+.blog-char.reading {
   opacity: 1;
   color: #ffffff;
   background: linear-gradient(135deg, #0ea5e9, #6366f1);
-  box-shadow: 0 2px 14px rgba(56, 189, 248, 0.65);
-  transform: scale(1.07);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
+  border-bottom: 3px solid #7dd3fc;
 }
 
 .blog-line-spacer {
@@ -1319,10 +1320,8 @@ button, input, select, textarea {
   margin: 0 0 6px;
   padding: 1px 2px;
 }
-.preview-frame .blog-word {
-  padding: 1px 3px;
-  margin: 1px;
-  border-radius: 4px;
+.preview-frame .blog-char.reading {
+  border-bottom-width: 2px;
 }
 
 @media (max-width: 720px) {

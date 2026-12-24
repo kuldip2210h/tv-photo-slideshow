@@ -121,19 +121,18 @@ function parseBlogParagraphs(rawText) {
   return blocks;
 }
 
-function getWordReadingMs(word, speed = 'slow') {
-  const cleanLen = Math.min(word.length, 14);
-  const endsSentence = /[.!?]["')\]]*$/.test(word);
-  const hasPause = /[,;:\u2014-]["')\]]*$/.test(word);
+function getCharReadingMs(ch, speed = 'slow', isWordEnd = false) {
+  const isSentenceEnd = /[.!?]/.test(ch);
+  const isPause = /[,;:\u2014-]/.test(ch);
 
   if (speed === 'fast') {
-    return Math.max(180, 150 + cleanLen * 14) + (endsSentence ? 150 : hasPause ? 80 : 0);
+    return 55 + (isWordEnd ? 40 : 0) + (isSentenceEnd ? 150 : isPause ? 80 : 0);
   }
   if (speed === 'medium') {
-    return Math.max(280, 230 + cleanLen * 20) + (endsSentence ? 240 : hasPause ? 120 : 0);
+    return 95 + (isWordEnd ? 70 : 0) + (isSentenceEnd ? 230 : isPause ? 130 : 0);
   }
-  // slow (default): steady read-aloud word-by-word pace
-  return Math.max(420, 340 + cleanLen * 32) + (endsSentence ? 380 : hasPause ? 200 : 0);
+  // slow (default): steady character-by-character teleprompter (A -> b -> c -> d ...)
+  return 150 + (isWordEnd ? 110 : 0) + (isSentenceEnd ? 360 : isPause ? 200 : 0);
 }
 
 function computeBlogReadingPlan(slide) {
@@ -141,19 +140,22 @@ function computeBlogReadingPlan(slide) {
   const speed = slide.blogStyle?.scrollSpeed || 'slow';
   const timeline = [];
   let totalMs = 0;
-  let wordIndex = 0;
+  let charIndex = 0;
 
   for (const block of blocks) {
     if (block.isBlank) continue;
     for (const word of block.words) {
-      const ms = getWordReadingMs(word, speed);
-      timeline.push({ wordIndex, startMs: totalMs, endMs: totalMs + ms });
-      totalMs += ms;
-      wordIndex += 1;
+      const chars = Array.from(word);
+      for (let i = 0; i < chars.length; i++) {
+        const ms = getCharReadingMs(chars[i], speed, i === chars.length - 1);
+        timeline.push({ charIndex, startMs: totalMs, endMs: totalMs + ms });
+        totalMs += ms;
+        charIndex += 1;
+      }
     }
   }
 
-  // Add brief 1.5s ending pause after last word
+  // Add brief 1.5s ending pause after last character
   totalMs = Math.max(8000, totalMs + 1500);
   return { blocks, timeline, totalMs };
 }
@@ -212,8 +214,8 @@ function buildSlideElement(slide) {
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
 
-    const wordElements = [];
-    let wordCounter = 0;
+    const charElements = [];
+    let charCounter = 0;
     plan.blocks.forEach((block) => {
       if (block.isBlank) {
         const spacer = document.createElement('div');
@@ -224,18 +226,25 @@ function buildSlideElement(slide) {
       const pEl = document.createElement('p');
       pEl.className = 'blog-paragraph';
       block.words.forEach((word, wIdx) => {
-        const span = document.createElement('span');
-        span.className = 'blog-word';
-        if (wordCounter === 0) {
-          span.classList.add('reading');
-        }
-        span.textContent = word;
-        pEl.appendChild(span);
+        const wordWrap = document.createElement('span');
+        wordWrap.className = 'blog-word-wrap';
+        const chars = Array.from(word);
+        chars.forEach((ch) => {
+          const chSpan = document.createElement('span');
+          chSpan.className = 'blog-char';
+          if (charCounter === 0) {
+            chSpan.classList.add('reading');
+          }
+          chSpan.textContent = ch;
+          chSpan._wordWrap = wordWrap;
+          wordWrap.appendChild(chSpan);
+          charElements.push(chSpan);
+          charCounter += 1;
+        });
+        pEl.appendChild(wordWrap);
         if (wIdx < block.words.length - 1) {
           pEl.appendChild(document.createTextNode(' '));
         }
-        wordElements.push(span);
-        wordCounter += 1;
       });
       track.appendChild(pEl);
     });
@@ -245,7 +254,7 @@ function buildSlideElement(slide) {
 
     container.appendChild(textPane);
     layer.appendChild(container);
-    layer._blogPlan = { ...plan, viewport, track, wordElements };
+    layer._blogPlan = { ...plan, viewport, track, charElements };
     return layer;
   }
 
@@ -369,7 +378,7 @@ async function showSlideAt(index) {
     const bp = nextLayer._blogPlan;
     const scale = bp.totalMs > 0 ? (player.currentDurationMs / bp.totalMs) : 1;
     const scaledTimeline = bp.timeline.map((t) => ({
-      wordIndex: t.wordIndex,
+      charIndex: t.charIndex,
       startMs: t.startMs * scale,
       endMs: t.endMs * scale
     }));
@@ -378,9 +387,9 @@ async function showSlideAt(index) {
     activeBlogController = {
       viewport: bp.viewport,
       track: bp.track,
-      wordElements: bp.wordElements,
+      charElements: bp.charElements,
       timeline: scaledTimeline,
-      activeIdx: scaledTimeline[0]?.wordIndex ?? -1,
+      activeIdx: scaledTimeline[0]?.charIndex ?? -1,
       currentY: initialY,
       targetY: initialY
     };
@@ -428,20 +437,37 @@ function updateBlogTeleprompter(elapsed) {
     }
   }
 
-  const nextWordIdx = currentItem.wordIndex;
-  if (nextWordIdx !== ctrl.activeIdx) {
-    ctrl.activeIdx = nextWordIdx;
-    ctrl.wordElements.forEach((el, idx) => {
-      if (!el) return;
-      el.classList.toggle('reading', idx === nextWordIdx);
-      el.classList.toggle('read', idx < nextWordIdx);
-    });
+  const nextCharIdx = currentItem.charIndex;
+  if (nextCharIdx !== ctrl.activeIdx) {
+    const prevIdx = ctrl.activeIdx;
+    ctrl.activeIdx = nextCharIdx;
+    if (prevIdx >= 0 && nextCharIdx > prevIdx && nextCharIdx - prevIdx <= 40) {
+      for (let i = prevIdx; i < nextCharIdx; i++) {
+        const el = ctrl.charElements[i];
+        if (el) {
+          el.classList.remove('reading');
+          el.classList.add('read');
+        }
+      }
+      const nextEl = ctrl.charElements[nextCharIdx];
+      if (nextEl) {
+        nextEl.classList.remove('read');
+        nextEl.classList.add('reading');
+      }
+    } else {
+      ctrl.charElements.forEach((el, idx) => {
+        if (!el) return;
+        el.classList.toggle('reading', idx === nextCharIdx);
+        el.classList.toggle('read', idx < nextCharIdx);
+      });
+    }
   }
 
-  const activeEl = ctrl.wordElements[nextWordIdx];
-  if (activeEl) {
+  const activeEl = ctrl.charElements[nextCharIdx];
+  const measureEl = activeEl?._wordWrap || activeEl;
+  if (measureEl) {
     const vpHeight = ctrl.viewport.clientHeight || 360;
-    const wordCenter = activeEl.offsetTop + activeEl.offsetHeight / 2;
+    const wordCenter = measureEl.offsetTop + measureEl.offsetHeight / 2;
     const idealY = Math.round(vpHeight * 0.36 - wordCenter);
     const maxStartY = Math.round(vpHeight * 0.14);
     ctrl.targetY = Math.min(maxStartY, idealY);

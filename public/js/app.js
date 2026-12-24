@@ -382,16 +382,23 @@ function renderPreview() {
     viewport.className = 'blog-scroll-viewport';
     const track = document.createElement('div');
     track.className = 'blog-scroll-track';
-    const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 36);
+    const previewWords = bodyText.replaceAll('\r\n', ' ').trim().split(/\s+/).filter(Boolean).slice(0, 32);
     const pEl = document.createElement('p');
     pEl.className = 'blog-paragraph';
-    const readingWordIdx = Math.min(3, Math.max(0, previewWords.length - 1));
-    previewWords.forEach((w, i) => {
-      const span = document.createElement('span');
-      span.className = `blog-word ${i === readingWordIdx ? 'reading' : i < readingWordIdx ? 'read' : ''}`;
-      span.textContent = w;
-      pEl.appendChild(span);
-      if (i < previewWords.length - 1) {
+    const readingCharIdx = Math.min(12, Math.max(0, previewWords.join('').length - 1));
+    let cIdx = 0;
+    previewWords.forEach((w, wIdx) => {
+      const wrap = document.createElement('span');
+      wrap.className = 'blog-word-wrap';
+      Array.from(w).forEach((ch) => {
+        const span = document.createElement('span');
+        span.className = `blog-char ${cIdx === readingCharIdx ? 'reading' : cIdx < readingCharIdx ? 'read' : ''}`;
+        span.textContent = ch;
+        wrap.appendChild(span);
+        cIdx += 1;
+      });
+      pEl.appendChild(wrap);
+      if (wIdx < previewWords.length - 1) {
         pEl.appendChild(document.createTextNode(' '));
       }
     });
