@@ -174,29 +174,54 @@ function isMediaReferencedAnywhere(state, url) {
   return false;
 }
 
+const STATE_CACHE_TTL_MS = 15 * 1000;
+const SEC_CACHE_TTL_MS = 60 * 1000;
+let cachedStateEntry = { data: null, expiresAt: 0, mode: '' };
+let cachedSecEntry = { data: null, expiresAt: 0, mode: '' };
+
 async function readState() {
+  const mode = storageAdapter.getStorageMode();
+  if (cachedStateEntry.data && cachedStateEntry.mode === mode && Date.now() < cachedStateEntry.expiresAt) {
+    return cachedStateEntry.data;
+  }
+
+  let loaded = null;
   try {
     const primary = await storageAdapter.readJson('slides.json');
-    if (primary) return normalizeState(primary);
+    if (primary) loaded = normalizeState(primary);
   } catch (err) {
     console.error('Primary slides.json unreadable, checking backup:', err.message);
   }
 
-  try {
-    const backup = await storageAdapter.readJson('slides.backup.json');
-    if (backup) {
-      const recovered = normalizeState(backup);
-      await storageAdapter.writeJson('slides.json', recovered);
-      console.warn('Recovered slides.json from backup successfully.');
-      return recovered;
+  if (!loaded) {
+    try {
+      const backup = await storageAdapter.readJson('slides.backup.json');
+      if (backup) {
+        const recovered = normalizeState(backup);
+        await storageAdapter.writeJson('slides.json', recovered);
+        console.warn('Recovered slides.json from backup successfully.');
+        loaded = recovered;
+      }
+    } catch (err) {
+      console.error('Backup slides.backup.json unreadable:', err.message);
     }
-  } catch (err) {
-    console.error('Backup slides.backup.json unreadable:', err.message);
   }
 
-  const initial = normalizeState({});
-  await storageAdapter.writeJson('slides.json', initial);
-  return initial;
+  if (!loaded) {
+    loaded = normalizeState({});
+    try {
+      await storageAdapter.writeJson('slides.json', loaded);
+    } catch (err) {
+      console.error('Initial slides.json write skipped:', err.message);
+    }
+  }
+
+  cachedStateEntry = {
+    data: loaded,
+    expiresAt: Date.now() + STATE_CACHE_TTL_MS,
+    mode: storageAdapter.getStorageMode()
+  };
+  return loaded;
 }
 
 async function writeState(state) {
@@ -204,16 +229,20 @@ async function writeState(state) {
   normalized.version = (Number(normalized.version) || 0) + 1;
   normalized.updatedAt = new Date().toISOString();
 
-  try {
-    const existing = await storageAdapter.readJson('slides.json');
-    if (existing) {
-      await storageAdapter.writeJson('slides.backup.json', existing);
+  if (cachedStateEntry.data) {
+    try {
+      await storageAdapter.writeJson('slides.backup.json', cachedStateEntry.data);
+    } catch {
+      // Ignore backup write error
     }
-  } catch {
-    // Ignore backup step if primary was corrupted
   }
 
   await storageAdapter.writeJson('slides.json', normalized);
+  cachedStateEntry = {
+    data: normalized,
+    expiresAt: Date.now() + STATE_CACHE_TTL_MS,
+    mode: storageAdapter.getStorageMode()
+  };
   return normalized;
 }
 
@@ -246,6 +275,11 @@ function getStableSessionSecret() {
 }
 
 async function readSecurityConfig() {
+  const mode = storageAdapter.getStorageMode();
+  if (cachedSecEntry.data && cachedSecEntry.mode === mode && Date.now() < cachedSecEntry.expiresAt) {
+    return cachedSecEntry.data;
+  }
+
   const stableSecret = getStableSessionSecret();
   try {
     const existing = await storageAdapter.readJson('security.json');
@@ -278,10 +312,15 @@ async function readSecurityConfig() {
       if (changed) {
         await writeSecurityConfig(cfg);
       }
+      cachedSecEntry = {
+        data: cfg,
+        expiresAt: Date.now() + SEC_CACHE_TTL_MS,
+        mode: storageAdapter.getStorageMode()
+      };
       return cfg;
     }
   } catch {
-    // Recreate security config if corrupted
+    // Recreate security config if corrupted or temporarily unreachable
   }
 
   const fresh = {
@@ -295,13 +334,27 @@ async function readSecurityConfig() {
     privacyLocked: false,
     updatedAt: new Date().toISOString()
   };
-  await storageAdapter.writeJson('security.json', fresh);
+  try {
+    await storageAdapter.writeJson('security.json', fresh);
+  } catch {
+    // Allow auth via env fallback even if persistent storage write failed
+  }
+  cachedSecEntry = {
+    data: fresh,
+    expiresAt: Date.now() + SEC_CACHE_TTL_MS,
+    mode: storageAdapter.getStorageMode()
+  };
   return fresh;
 }
 
 async function writeSecurityConfig(cfg) {
   cfg.updatedAt = new Date().toISOString();
   await storageAdapter.writeJson('security.json', cfg);
+  cachedSecEntry = {
+    data: cfg,
+    expiresAt: Date.now() + SEC_CACHE_TTL_MS,
+    mode: storageAdapter.getStorageMode()
+  };
 }
 
 function isGmailSmtpConfigured() {
@@ -1727,7 +1780,8 @@ app.use((err, _req, res, _next) => {
     return res.status(400).json({ error: err.message });
   }
   if (err) {
-    return res.status(400).json({ error: err.message || 'Request failed.' });
+    console.error('Server request error:', err);
+    return res.status(400).json({ error: err.message || String(err) || 'Request failed.' });
   }
   res.status(500).json({ error: 'Internal server error.' });
 });

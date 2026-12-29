@@ -660,7 +660,9 @@ async function loadState() {
 
 function startTvSyncLoop() {
   if (tvPollTimer) clearInterval(tvPollTimer);
-  tvPollTimer = setInterval(async () => {
+  const pollMs = tvSyncMode === 'poll' ? 30000 : 15000;
+  const runSync = async () => {
+    if (document.hidden) return;
     try {
       const res = await fetch(`/api/sync?tvId=${encodeURIComponent(currentTvId)}&version=${tvLastVersion}&secAt=${encodeURIComponent(tvLastSecAt)}`);
       if (res.status === 401) {
@@ -678,7 +680,11 @@ function startTvSyncLoop() {
         trackCommandFromTv(data.tv, false);
       }
     } catch {}
-  }, 2500);
+  };
+  tvPollTimer = setInterval(runSync, pollMs);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) runSync();
+  });
 }
 
 function connectSSE() {
@@ -741,19 +747,29 @@ async function unlockTv() {
 let tvSyncMode = 'sse';
 
 async function initTv() {
-  const authRes = await fetch('/api/auth/status');
-  const auth = await authRes.json();
-  tvSyncMode = auth.syncMode || 'sse';
-  updatePrivacyCurtain(auth.privacyLocked);
-  if (auth.pinEnabled && auth.protectTv && !auth.authenticated) {
-    tvLockOverlay.classList.add('open');
-    return;
-  }
-  tvLockOverlay.classList.remove('open');
-  const ok = await loadState();
-  if (ok) {
-    connectSSE();
-    startTvSyncLoop();
+  try {
+    const authRes = await fetch('/api/auth/status');
+    if (!authRes.ok) {
+      setTimeout(initTv, 15000);
+      return;
+    }
+    const auth = await authRes.json();
+    tvSyncMode = auth.syncMode || 'sse';
+    updatePrivacyCurtain(auth.privacyLocked);
+    if (auth.pinEnabled && auth.protectTv && !auth.authenticated) {
+      tvLockOverlay.classList.add('open');
+      return;
+    }
+    tvLockOverlay.classList.remove('open');
+    const ok = await loadState();
+    if (ok) {
+      connectSSE();
+      startTvSyncLoop();
+    } else {
+      setTimeout(initTv, 15000);
+    }
+  } catch {
+    setTimeout(initTv, 15000);
   }
 }
 

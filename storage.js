@@ -26,9 +26,35 @@ function isBlobEnabled() {
 }
 
 let blobSuspended = false;
+let pgQuotaExceededUntil = 0;
+const PG_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+
+function isPgQuotaError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    msg.includes('402') ||
+    msg.includes('exceeded the quota') ||
+    msg.includes('quota') ||
+    msg.includes('compute time')
+  );
+}
+
+function isPgActive() {
+  return isPostgresEnabled() && Date.now() >= pgQuotaExceededUntil;
+}
+
+function markPgQuotaIfNeeded(err) {
+  if (isPgQuotaError(err)) {
+    pgQuotaExceededUntil = Date.now() + PG_QUOTA_COOLDOWN_MS;
+    return true;
+  }
+  return false;
+}
 
 function getStorageMode() {
-  if (isPostgresEnabled()) return 'postgres';
+  if (isPostgresEnabled()) {
+    return Date.now() < pgQuotaExceededUntil ? 'postgres-quota-exceeded' : 'postgres';
+  }
   if (isBlobEnabled()) return blobSuspended ? 'blob-suspended' : 'vercel-blob';
   if (process.env.VERCEL) return 'ephemeral-tmp';
   return 'local-disk';
@@ -111,11 +137,15 @@ function guessContentType(filename) {
 }
 
 async function readJson(key) {
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    const rows = await sql`SELECT value FROM tv_kv WHERE key = ${key} LIMIT 1`;
-    if (!rows || rows.length === 0) return null;
-    return typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      const rows = await sql`SELECT value FROM tv_kv WHERE key = ${key} LIMIT 1`;
+      if (!rows || rows.length === 0) return null;
+      return typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
+    }
   }
 
   if (isBlobEnabled() && !blobSuspended) {
@@ -145,15 +175,19 @@ async function readJson(key) {
 }
 
 async function writeJson(key, dataObj) {
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    const payload = JSON.stringify(dataObj);
-    await sql`
-      INSERT INTO tv_kv (key, value, updated_at)
-      VALUES (${key}, ${payload}::jsonb, NOW())
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-    `;
-    return;
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      const payload = JSON.stringify(dataObj);
+      await sql`
+        INSERT INTO tv_kv (key, value, updated_at)
+        VALUES (${key}, ${payload}::jsonb, NOW())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      `;
+      return;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
+    }
   }
 
   if (isBlobEnabled() && !blobSuspended) {
@@ -183,15 +217,19 @@ async function saveMedia(filename, buffer, contentType) {
   const safeName = path.basename(filename);
   const mime = contentType || guessContentType(safeName);
 
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    const b64 = buffer.toString('base64');
-    await sql`
-      INSERT INTO tv_media (filename, content_type, data_base64)
-      VALUES (${safeName}, ${mime}, ${b64})
-      ON CONFLICT (filename) DO UPDATE SET content_type = EXCLUDED.content_type, data_base64 = EXCLUDED.data_base64
-    `;
-    return;
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      const b64 = buffer.toString('base64');
+      await sql`
+        INSERT INTO tv_media (filename, content_type, data_base64)
+        VALUES (${safeName}, ${mime}, ${b64})
+        ON CONFLICT (filename) DO UPDATE SET content_type = EXCLUDED.content_type, data_base64 = EXCLUDED.data_base64
+      `;
+      return;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
+    }
   }
 
   if (isBlobEnabled() && !blobSuspended) {
@@ -237,18 +275,22 @@ async function streamMedia(filename, req, res, allowPublicCache = false) {
     return res.status(304).end();
   }
 
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    const rows = await sql`SELECT content_type, data_base64 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
-    if (!rows || rows.length === 0) {
-      return res.status(404).json({ error: 'Media not found.' });
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      const rows = await sql`SELECT content_type, data_base64 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({ error: 'Media not found.' });
+      }
+      const buf = Buffer.from(rows[0].data_base64, 'base64');
+      res.setHeader('Content-Type', rows[0].content_type || guessContentType(safeName));
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', cacheHeader);
+      res.send(buf);
+      return;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
     }
-    const buf = Buffer.from(rows[0].data_base64, 'base64');
-    res.setHeader('Content-Type', rows[0].content_type || guessContentType(safeName));
-    res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', cacheHeader);
-    res.send(buf);
-    return;
   }
 
   if (isBlobEnabled() && !blobSuspended) {
@@ -288,10 +330,14 @@ async function streamMedia(filename, req, res, allowPublicCache = false) {
 
 async function deleteMedia(filename) {
   const safeName = path.basename(filename);
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    await sql`DELETE FROM tv_media WHERE filename = ${safeName}`;
-    return;
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      await sql`DELETE FROM tv_media WHERE filename = ${safeName}`;
+      return;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
+    }
   }
 
   if (isBlobEnabled() && !blobSuspended) {
@@ -313,10 +359,14 @@ async function deleteMedia(filename) {
 
 async function mediaExists(filename) {
   const safeName = path.basename(filename);
-  if (isPostgresEnabled()) {
-    const sql = await getPg();
-    const rows = await sql`SELECT 1 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
-    return rows.length > 0;
+  if (isPgActive()) {
+    try {
+      const sql = await getPg();
+      const rows = await sql`SELECT 1 FROM tv_media WHERE filename = ${safeName} LIMIT 1`;
+      return rows.length > 0;
+    } catch (err) {
+      if (!markPgQuotaIfNeeded(err)) throw err;
+    }
   }
 
   if (isBlobEnabled() && !blobSuspended) {

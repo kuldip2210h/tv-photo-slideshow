@@ -1237,8 +1237,18 @@ function applyServerPayload(payload) {
   if (payload.tv) state.tv = payload.tv;
 
   if (storageAlertSection) {
-    storageAlertSection.hidden = state.storageMode !== 'ephemeral-tmp' && state.storageMode !== 'blob-suspended';
-    if (state.storageMode === 'blob-suspended') {
+    storageAlertSection.hidden =
+      state.storageMode !== 'ephemeral-tmp' &&
+      state.storageMode !== 'blob-suspended' &&
+      state.storageMode !== 'postgres-quota-exceeded';
+    if (state.storageMode === 'postgres-quota-exceeded') {
+      storageAlertSection.firstElementChild.innerHTML =
+        '<strong>⚠️ Connected Neon Postgres Quota Exceeded (Temporary Mode Active):</strong> ' +
+        'Aapke Neon database (<code>neon-cinereous-tree</code>) ki free monthly compute limit (100 CU-hours) cross ho gayi hai. ' +
+        'Purani photos safe hain par temporarily hidden hain. ' +
+        'Permanent fix: Vercel Dashboard → <strong>tv-photo-slideshow</strong> → <strong>Storage</strong> me Neon plan upgrade karein ya naya Postgres/Storage connect karein (ya 1st date ko free quota auto-reset hone par wapas chalega). ' +
+        'Ab TV polling bhi 30s + cache par optimize kar di gayi hai taaki dobara limit cross na ho.';
+    } else if (state.storageMode === 'blob-suspended') {
       storageAlertSection.firstElementChild.innerHTML =
         '<strong>⚠️ Connected Vercel Blob Store is Suspended (Quota Exceeded):</strong> ' +
         'Aapka Blob store (<code>privatechat-store</code>) suspended hai — isliye photos save nahi ho pa rahi! ' +
@@ -1320,8 +1330,8 @@ function connectSSE() {
 
 function startStudioSyncLoop() {
   if (studioPollTimer) clearInterval(studioPollTimer);
-  studioPollTimer = setInterval(async () => {
-    if (!securityState.authenticated) return;
+  const runSync = async () => {
+    if (!securityState.authenticated || document.hidden) return;
     try {
       const { res, data } = await safeFetchJson(
         `/api/sync?tvId=${encodeURIComponent(state.currentTvId)}&version=${state.version}&secAt=${encodeURIComponent(lastSecAt)}`
@@ -1332,7 +1342,8 @@ function startStudioSyncLoop() {
       securityState.privacyLocked = data.globalPrivacyLocked;
       applyServerPayload(data);
     } catch {}
-  }, 5000);
+  };
+  studioPollTimer = setInterval(runSync, 20000);
 }
 
 async function onAuthSuccess() {
@@ -1344,19 +1355,44 @@ async function onAuthSuccess() {
   startStudioSyncLoop();
 }
 
+function showConnectionRetryError(msg) {
+  authTitle.textContent = '⚠️ Connection Error';
+  authSubtitle.textContent = msg || 'Server se connection nahi ho pa raha.';
+  authLoginPanel.hidden = true;
+  authOtpPanel.hidden = true;
+  authForgotPanel.hidden = true;
+  unlockError.innerHTML = '';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn btn-primary';
+  btn.style.marginTop = '12px';
+  btn.textContent = '🔄 Retry Connection';
+  btn.addEventListener('click', () => {
+    authTitle.textContent = 'Checking Session...';
+    authSubtitle.textContent = 'Verifying your Admin access...';
+    unlockError.textContent = '';
+    initStudio();
+  });
+  unlockError.appendChild(btn);
+}
+
 async function initStudio() {
   try {
     const { res, data } = await safeFetchJson('/api/auth/status');
     if (!res.ok) {
-      showToast(data.error || 'Could not reach server.');
+      const errMsg = data?.error || `Server returned error (${res.status}).`;
+      showConnectionRetryError(errMsg);
+      showToast(errMsg);
       return;
     }
+    unlockError.textContent = '';
     securityState = data;
     updateSecurityUI();
     if (securityState.authenticated) {
       await onAuthSuccess();
     }
   } catch {
+    showConnectionRetryError('Network error connecting to server.');
     showToast('Network error connecting to server.');
   }
 }
