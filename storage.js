@@ -13,6 +13,29 @@ function getBlobSdk() {
 let sqlClient = null;
 let pgSchemaPromise = null;
 
+function getCfStorageUrl() {
+  return (process.env.CLOUDFLARE_STORAGE_URL || '').trim().replace(/\/+$/, '');
+}
+
+function getCfStorageToken() {
+  return (process.env.CLOUDFLARE_STORAGE_TOKEN || '').trim();
+}
+
+function isCloudflareStorageEnabled() {
+  return Boolean(getCfStorageUrl() && getCfStorageToken());
+}
+
+async function cfRequest(subpath, options = {}) {
+  const res = await fetch(`${getCfStorageUrl()}${subpath}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${getCfStorageToken()}`,
+      ...(options.headers || {})
+    }
+  });
+  return res;
+}
+
 function getDbUrl() {
   return process.env.DATABASE_URL_POOLED || process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
 }
@@ -52,6 +75,7 @@ function markPgQuotaIfNeeded(err) {
 }
 
 function getStorageMode() {
+  if (isCloudflareStorageEnabled()) return 'cloudflare-d1';
   if (isPostgresEnabled()) {
     return Date.now() < pgQuotaExceededUntil ? 'postgres-quota-exceeded' : 'postgres';
   }
@@ -137,6 +161,15 @@ function guessContentType(filename) {
 }
 
 async function readJson(key) {
+  if (isCloudflareStorageEnabled()) {
+    const cfRes = await cfRequest(`/kv/${encodeURIComponent(key)}`);
+    if (cfRes.status === 404) return null;
+    if (!cfRes.ok) throw new Error(`Cloudflare D1 read error (${cfRes.status})`);
+    const body = await cfRes.json();
+    if (!body?.value) return null;
+    return JSON.parse(body.value);
+  }
+
   if (isPgActive()) {
     try {
       const sql = await getPg();
@@ -175,6 +208,16 @@ async function readJson(key) {
 }
 
 async function writeJson(key, dataObj) {
+  if (isCloudflareStorageEnabled()) {
+    const cfRes = await cfRequest(`/kv/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: JSON.stringify(dataObj) })
+    });
+    if (!cfRes.ok) throw new Error(`Cloudflare D1 write error (${cfRes.status})`);
+    return;
+  }
+
   if (isPgActive()) {
     try {
       const sql = await getPg();
@@ -216,6 +259,19 @@ async function writeJson(key, dataObj) {
 async function saveMedia(filename, buffer, contentType) {
   const safeName = path.basename(filename);
   const mime = contentType || guessContentType(safeName);
+
+  if (isCloudflareStorageEnabled()) {
+    const cfRes = await cfRequest(`/media/${encodeURIComponent(safeName)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contentType: mime,
+        dataBase64: buffer.toString('base64')
+      })
+    });
+    if (!cfRes.ok) throw new Error(`Cloudflare D1 media write error (${cfRes.status})`);
+    return;
+  }
 
   if (isPgActive()) {
     try {
@@ -275,6 +331,23 @@ async function streamMedia(filename, req, res, allowPublicCache = false) {
     return res.status(304).end();
   }
 
+  if (isCloudflareStorageEnabled()) {
+    const cfRes = await cfRequest(`/media/${encodeURIComponent(safeName)}`);
+    if (cfRes.status === 404) {
+      return res.status(404).json({ error: 'Media not found.' });
+    }
+    if (!cfRes.ok) {
+      return res.status(502).json({ error: `Cloudflare D1 media error (${cfRes.status})` });
+    }
+    const payload = await cfRes.json();
+    const buf = Buffer.from(payload.dataBase64, 'base64');
+    res.setHeader('Content-Type', payload.contentType || guessContentType(safeName));
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', cacheHeader);
+    res.send(buf);
+    return;
+  }
+
   if (isPgActive()) {
     try {
       const sql = await getPg();
@@ -330,6 +403,11 @@ async function streamMedia(filename, req, res, allowPublicCache = false) {
 
 async function deleteMedia(filename) {
   const safeName = path.basename(filename);
+  if (isCloudflareStorageEnabled()) {
+    await cfRequest(`/media/${encodeURIComponent(safeName)}`, { method: 'DELETE' });
+    return;
+  }
+
   if (isPgActive()) {
     try {
       const sql = await getPg();
@@ -359,6 +437,11 @@ async function deleteMedia(filename) {
 
 async function mediaExists(filename) {
   const safeName = path.basename(filename);
+  if (isCloudflareStorageEnabled()) {
+    const cfRes = await cfRequest(`/media/${encodeURIComponent(safeName)}`, { method: 'HEAD' });
+    return cfRes.status === 200;
+  }
+
   if (isPgActive()) {
     try {
       const sql = await getPg();
