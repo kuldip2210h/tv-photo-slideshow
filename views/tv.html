@@ -37,13 +37,14 @@
     </div>
   </div>
 
-  <!-- TV PIN Unlock Overlay (when Protect TV is enabled) -->
+  <!-- TV Admin Unlock Overlay (when Protect TV is enabled) -->
   <div class="lock-overlay" id="tvLockOverlay">
     <div class="lock-card">
       <div class="lock-icon">📺🔒</div>
       <h2>TV Display Locked</h2>
-      <p>Enter your Security PIN to view this screen.</p>
-      <input type="password" class="input" id="tvPinInput" placeholder="Enter PIN" autocomplete="current-password" />
+      <p>Sign in with your authorized Gmail &amp; Admin Password to view this screen.</p>
+      <input type="email" class="input" id="tvEmailInput" value="kuldip2210h@gmail.com" placeholder="Authorized Gmail" autocomplete="email" style="margin-bottom:10px;" />
+      <input type="password" class="input" id="tvPasswordInput" placeholder="Enter Admin Password" autocomplete="current-password" />
       <button class="btn btn-primary" id="tvUnlockBtn" style="width:100%; margin-top:12px;">Unlock TV</button>
       <div class="lock-error" id="tvLockError"></div>
     </div>

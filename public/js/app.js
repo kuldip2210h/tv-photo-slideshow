@@ -145,6 +145,7 @@ const requireOtpCheckbox = document.getElementById('requireOtpCheckbox');
 const smtpStatusText = document.getElementById('smtpStatusText');
 const protectTvCheckbox = document.getElementById('protectTvCheckbox');
 const rotateRecoveryBtn = document.getElementById('rotateRecoveryBtn');
+const logoutAllBtn = document.getElementById('logoutAllBtn');
 const recoveryKeyBanner = document.getElementById('recoveryKeyBanner');
 const restoreBackupBtn = document.getElementById('restoreBackupBtn');
 const restoreFileInput = document.getElementById('restoreFileInput');
@@ -1517,8 +1518,18 @@ async function rotateRecoveryKey() {
   if (res.ok && data.recoveryKey) {
     recoveryKeyBanner.hidden = false;
     recoveryKeyBanner.textContent = `NEW RECOVERY KEY (save safely): ${data.recoveryKey}`;
-    showToast('New Recovery Key generated!');
+    showToast('New Recovery Key generated & older sessions revoked!');
   }
+}
+
+async function logoutAllDevices() {
+  if (!confirm('Log out ALL browsers and devices from Admin & locked TVs?')) return;
+  await safeFetchJson('/api/auth/logout-all', { method: 'POST' });
+  securityState.authenticated = false;
+  if (studioEventSource) studioEventSource.close();
+  if (studioPollTimer) clearInterval(studioPollTimer);
+  updateSecurityUI();
+  showToast('Logged out all devices!');
 }
 
 async function toggleGlobalPrivacyLock() {
@@ -1716,6 +1727,7 @@ clearComposerBtn.addEventListener('click', clearComposer);
 saveSettingsBtn.addEventListener('click', saveSettings);
 savePasswordBtn.addEventListener('click', savePassword);
 rotateRecoveryBtn.addEventListener('click', rotateRecoveryKey);
+if (logoutAllBtn) logoutAllBtn.addEventListener('click', logoutAllDevices);
 tvPrivacyBtn.addEventListener('click', toggleCurrentTvPrivacy);
 privacyLockBtn.addEventListener('click', toggleGlobalPrivacyLock);
 protectTvCheckbox.addEventListener('change', updateProtectTv);

@@ -26,14 +26,29 @@ function isCloudflareStorageEnabled() {
 }
 
 async function cfRequest(subpath, options = {}) {
-  const res = await fetch(`${getCfStorageUrl()}${subpath}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${getCfStorageToken()}`,
-      ...(options.headers || {})
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`${getCfStorageUrl()}${subpath}`, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${getCfStorageToken()}`,
+          ...(options.headers || {})
+        }
+      });
+      if (res.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
-  });
-  return res;
+  }
+  throw lastErr || new Error('Cloudflare storage request failed.');
 }
 
 function getDbUrl() {
@@ -315,9 +330,9 @@ async function saveMedia(filename, buffer, contentType) {
 }
 
 async function streamMedia(filename, req, res, allowPublicCache = false) {
-  const safeName = path.basename(filename);
-  if (!safeName || safeName === '.' || safeName === '..') {
-    return res.status(400).end();
+  const safeName = path.basename(filename || '');
+  if (!safeName || !/^[a-zA-Z0-9._-]+$/.test(safeName) || safeName === '.' || safeName === '..') {
+    return res.status(400).json({ error: 'Invalid filename.' });
   }
 
   const etag = `"tvmedia-${safeName}"`;

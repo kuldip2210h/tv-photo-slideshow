@@ -13,7 +13,8 @@ const btnFullscreen = document.getElementById('btnFullscreen');
 
 const tvPrivacyCurtain = document.getElementById('tvPrivacyCurtain');
 const tvLockOverlay = document.getElementById('tvLockOverlay');
-const tvPinInput = document.getElementById('tvPinInput');
+const tvEmailInput = document.getElementById('tvEmailInput');
+const tvPasswordInput = document.getElementById('tvPasswordInput');
 const tvUnlockBtn = document.getElementById('tvUnlockBtn');
 const tvLockError = document.getElementById('tvLockError');
 
@@ -726,18 +727,27 @@ function connectSSE() {
 
 async function unlockTv() {
   tvLockError.textContent = '';
-  const pin = tvPinInput.value.trim();
+  const email = (tvEmailInput?.value || '').trim();
+  const password = (tvPasswordInput?.value || '').trim();
+  if (!email || !password) {
+    tvLockError.textContent = 'Enter Gmail and Password.';
+    return;
+  }
   const res = await fetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin })
+    body: JSON.stringify({ email, password })
   });
   const data = await res.json();
   if (!res.ok) {
-    tvLockError.textContent = data.error || 'Incorrect PIN';
+    tvLockError.textContent = data.error || 'Invalid Gmail or Password';
     return;
   }
-  tvPinInput.value = '';
+  if (data.otpRequired) {
+    tvLockError.textContent = 'Gmail 2FA OTP is enabled — please sign in via /admin on this browser first.';
+    return;
+  }
+  if (tvPasswordInput) tvPasswordInput.value = '';
   tvLockOverlay.classList.remove('open');
   await loadState();
   connectSSE();
@@ -755,8 +765,9 @@ async function initTv() {
     }
     const auth = await authRes.json();
     tvSyncMode = auth.syncMode || 'sse';
+    if (tvEmailInput && auth.adminEmail) tvEmailInput.value = auth.adminEmail;
     updatePrivacyCurtain(auth.privacyLocked);
-    if (auth.pinEnabled && auth.protectTv && !auth.authenticated) {
+    if (auth.protectTv && !auth.authenticated) {
       tvLockOverlay.classList.add('open');
       return;
     }
@@ -774,7 +785,9 @@ async function initTv() {
 }
 
 tvUnlockBtn.addEventListener('click', unlockTv);
-tvPinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockTv(); });
+if (tvPasswordInput) {
+  tvPasswordInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockTv(); });
+}
 
 function updateClock() {
   const now = new Date();

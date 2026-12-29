@@ -179,6 +179,9 @@ const SEC_CACHE_TTL_MS = 60 * 1000;
 let cachedStateEntry = { data: null, expiresAt: 0, mode: '' };
 let cachedSecEntry = { data: null, expiresAt: 0, mode: '' };
 
+let lastKnownGoodState = null;
+let lastKnownGoodSec = null;
+
 async function readState() {
   const mode = storageAdapter.getStorageMode();
   if (cachedStateEntry.data && cachedStateEntry.mode === mode && Date.now() < cachedStateEntry.expiresAt) {
@@ -186,13 +189,16 @@ async function readState() {
   }
 
   let loaded = null;
+  let primaryErrored = false;
   try {
     const primary = await storageAdapter.readJson('slides.json');
     if (primary) loaded = normalizeState(primary);
   } catch (err) {
+    primaryErrored = true;
     console.error('Primary slides.json unreadable, checking backup:', err.message);
   }
 
+  let backupErrored = false;
   if (!loaded) {
     try {
       const backup = await storageAdapter.readJson('slides.backup.json');
@@ -203,19 +209,29 @@ async function readState() {
         loaded = recovered;
       }
     } catch (err) {
+      backupErrored = true;
       console.error('Backup slides.backup.json unreadable:', err.message);
     }
   }
 
   if (!loaded) {
+    if ((primaryErrored || backupErrored) && lastKnownGoodState) {
+      // Transient storage outage: serve last known good state without overwriting DB or poisoning cache
+      return lastKnownGoodState;
+    }
     loaded = normalizeState({});
-    try {
-      await storageAdapter.writeJson('slides.json', loaded);
-    } catch (err) {
-      console.error('Initial slides.json write skipped:', err.message);
+    if (!primaryErrored && !backupErrored) {
+      try {
+        await storageAdapter.writeJson('slides.json', loaded);
+      } catch (err) {
+        console.error('Initial slides.json write skipped:', err.message);
+      }
+    } else {
+      return loaded;
     }
   }
 
+  lastKnownGoodState = loaded;
   cachedStateEntry = {
     data: loaded,
     expiresAt: Date.now() + STATE_CACHE_TTL_MS,
@@ -238,6 +254,7 @@ async function writeState(state) {
   }
 
   await storageAdapter.writeJson('slides.json', normalized);
+  lastKnownGoodState = normalized;
   cachedStateEntry = {
     data: normalized,
     expiresAt: Date.now() + STATE_CACHE_TTL_MS,
@@ -281,6 +298,7 @@ async function readSecurityConfig() {
   }
 
   const stableSecret = getStableSessionSecret();
+  let readErrored = false;
   try {
     const existing = await storageAdapter.readJson('security.json');
     if (existing && typeof existing.sessionSecret === 'string' && existing.sessionSecret.length >= 32) {
@@ -305,6 +323,7 @@ async function readSecurityConfig() {
         requireEmailOtp: existing.requireEmailOtp === true,
         otpState: existing.otpState || null,
         sessionSecret: stableSecret || existing.sessionSecret,
+        tokenVersion: Number.isInteger(existing.tokenVersion) && existing.tokenVersion >= 1 ? existing.tokenVersion : 1,
         protectTv: existing.protectTv === true,
         privacyLocked: existing.privacyLocked === true,
         updatedAt: typeof existing.updatedAt === 'string' ? existing.updatedAt : 'init'
@@ -312,6 +331,7 @@ async function readSecurityConfig() {
       if (changed) {
         await writeSecurityConfig(cfg);
       }
+      lastKnownGoodSec = cfg;
       cachedSecEntry = {
         data: cfg,
         expiresAt: Date.now() + SEC_CACHE_TTL_MS,
@@ -320,7 +340,8 @@ async function readSecurityConfig() {
       return cfg;
     }
   } catch {
-    // Recreate security config if corrupted or temporarily unreachable
+    readErrored = true;
+    if (lastKnownGoodSec) return lastKnownGoodSec;
   }
 
   const fresh = {
@@ -330,26 +351,31 @@ async function readSecurityConfig() {
     requireEmailOtp: false,
     otpState: null,
     sessionSecret: stableSecret || crypto.randomBytes(32).toString('hex'),
+    tokenVersion: 1,
     protectTv: false,
     privacyLocked: false,
     updatedAt: new Date().toISOString()
   };
-  try {
-    await storageAdapter.writeJson('security.json', fresh);
-  } catch {
-    // Allow auth via env fallback even if persistent storage write failed
+  if (!readErrored) {
+    try {
+      await storageAdapter.writeJson('security.json', fresh);
+    } catch {
+      // Allow auth via env fallback even if persistent storage write failed
+    }
+    lastKnownGoodSec = fresh;
+    cachedSecEntry = {
+      data: fresh,
+      expiresAt: Date.now() + SEC_CACHE_TTL_MS,
+      mode: storageAdapter.getStorageMode()
+    };
   }
-  cachedSecEntry = {
-    data: fresh,
-    expiresAt: Date.now() + SEC_CACHE_TTL_MS,
-    mode: storageAdapter.getStorageMode()
-  };
   return fresh;
 }
 
 async function writeSecurityConfig(cfg) {
   cfg.updatedAt = new Date().toISOString();
   await storageAdapter.writeJson('security.json', cfg);
+  lastKnownGoodSec = cfg;
   cachedSecEntry = {
     data: cfg,
     expiresAt: Date.now() + SEC_CACHE_TTL_MS,
@@ -400,15 +426,20 @@ function parseCookies(req) {
   return cookies;
 }
 
-function createSessionToken(secret, email) {
+function createSessionToken(secret, email, tokenVersion = 1) {
   const payload = Buffer.from(
-    JSON.stringify({ email, exp: Date.now() + SESSION_TTL_MS, nonce: crypto.randomBytes(8).toString('hex') })
+    JSON.stringify({
+      email,
+      tv: tokenVersion,
+      exp: Date.now() + SESSION_TTL_MS,
+      nonce: crypto.randomBytes(8).toString('hex')
+    })
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token, secret, expectedEmail) {
+function verifySessionToken(token, secret, expectedEmail, expectedTokenVersion = 1) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return false;
   const [payload, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
@@ -420,7 +451,8 @@ function verifySessionToken(token, secret, expectedEmail) {
     return (
       typeof decoded.exp === 'number' &&
       decoded.exp > Date.now() &&
-      decoded.email === expectedEmail
+      decoded.email === expectedEmail &&
+      Number(decoded.tv || 1) === Number(expectedTokenVersion || 1)
     );
   } catch {
     return false;
@@ -437,41 +469,65 @@ async function isAuthenticated(req) {
   const sec = await readSecurityConfig();
   if (!sec.passwordHash) return false; // Admin ALWAYS requires password setup or login
   const cookies = parseCookies(req);
-  return verifySessionToken(cookies[SESSION_COOKIE_NAME], sec.sessionSecret, sec.adminEmail);
+  return verifySessionToken(cookies[SESSION_COOKIE_NAME], sec.sessionSecret, sec.adminEmail, sec.tokenVersion || 1);
 }
 
-// Rate limiter for auth endpoints
+// Bounded Rate Limiter (by both IP and account/key to block brute-force & memory DoS)
 const loginAttempts = new Map();
 const MAX_ATTEMPTS = 5;
 const LOCK_WINDOW_MS = 5 * 60 * 1000;
+const MAX_RATE_KEYS = 2000;
 
-function checkRateLimit(ip) {
+function pruneRateLimitMap() {
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry) return { allowed: true };
-  if (now - entry.firstAttempt > LOCK_WINDOW_MS) {
-    loginAttempts.delete(ip);
-    return { allowed: true };
+  for (const [k, entry] of loginAttempts.entries()) {
+    if (now - entry.firstAttempt > LOCK_WINDOW_MS) {
+      loginAttempts.delete(k);
+    }
   }
-  if (entry.count >= MAX_ATTEMPTS) {
-    const retryAfter = Math.ceil((LOCK_WINDOW_MS - (now - entry.firstAttempt)) / 1000);
-    return { allowed: false, retryAfter };
+  while (loginAttempts.size > MAX_RATE_KEYS) {
+    const oldestKey = loginAttempts.keys().next().value;
+    if (oldestKey === undefined) break;
+    loginAttempts.delete(oldestKey);
+  }
+}
+
+function checkRateLimit(...keys) {
+  const now = Date.now();
+  for (const key of keys) {
+    if (!key) continue;
+    const entry = loginAttempts.get(key);
+    if (!entry) continue;
+    if (now - entry.firstAttempt > LOCK_WINDOW_MS) {
+      loginAttempts.delete(key);
+      continue;
+    }
+    if (entry.count >= MAX_ATTEMPTS) {
+      const retryAfter = Math.ceil((LOCK_WINDOW_MS - (now - entry.firstAttempt)) / 1000);
+      return { allowed: false, retryAfter };
+    }
   }
   return { allowed: true };
 }
 
-function recordFailedAttempt(ip) {
+function recordFailedAttempt(...keys) {
+  pruneRateLimitMap();
   const now = Date.now();
-  const entry = loginAttempts.get(ip);
-  if (!entry || now - entry.firstAttempt > LOCK_WINDOW_MS) {
-    loginAttempts.set(ip, { count: 1, firstAttempt: now });
-  } else {
-    entry.count += 1;
+  for (const key of keys) {
+    if (!key) continue;
+    const entry = loginAttempts.get(key);
+    if (!entry || now - entry.firstAttempt > LOCK_WINDOW_MS) {
+      loginAttempts.set(key, { count: 1, firstAttempt: now });
+    } else {
+      entry.count += 1;
+    }
   }
 }
 
-function clearRateLimit(ip) {
-  loginAttempts.delete(ip);
+function clearRateLimit(...keys) {
+  for (const key of keys) {
+    if (key) loginAttempts.delete(key);
+  }
 }
 
 function hasValidImageMagicBytes(buf) {
@@ -556,24 +612,80 @@ function detectMediaType(filenameOrUrl, mimetype = '') {
 }
 
 function isValidHttpUrl(input) {
+  if (typeof input !== 'string' || input.length > 2048) return false;
   try {
     const parsed = new URL(input);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
 // Security & privacy headers
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; img-src 'self' https: http: blob: data:; style-src 'self' 'unsafe-inline' https://accounts.google.com; script-src 'self' https://accounts.google.com; frame-src https://accounts.google.com; connect-src 'self' https://accounts.google.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
+  next();
+});
+
+// CSRF protection: enforce same-origin on browser state-changing API requests
+app.use('/api', (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  const host = req.get('host');
+  if (!host) return next();
+
+  const origin = req.get('origin');
+  if (origin) {
+    try {
+      if (new URL(origin).host !== host) {
+        return res.status(403).json({ error: 'Forbidden: Cross-origin request blocked (CSRF protection).' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Forbidden: Invalid Origin header.' });
+    }
+    return next();
+  }
+
+  const referer = req.get('referer');
+  if (referer) {
+    try {
+      if (new URL(referer).host !== host) {
+        return res.status(403).json({ error: 'Forbidden: Cross-origin referer blocked (CSRF protection).' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Forbidden: Invalid Referer header.' });
+    }
+  }
   next();
 });
 
@@ -637,13 +749,21 @@ app.get('/api/auth/status', asyncHandler(async (req, res) => {
 
 app.post('/api/auth/setup', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const rate = checkRateLimit(`ip:${ip}`);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: `Too many requests. Try again in ${rate.retryAfter}s.` });
+  }
+
   const sec = await readSecurityConfig();
   if (sec.passwordHash && !(await isAuthenticated(req))) {
+    recordFailedAttempt(`ip:${ip}`);
     return res.status(401).json({ error: 'Please sign in before changing your password.' });
   }
 
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : sec.adminEmail;
   if (email !== sec.adminEmail) {
+    recordFailedAttempt(`ip:${ip}`);
     return res.status(403).json({ error: `Only authorized Gmail (${sec.adminEmail}) is allowed.` });
   }
 
@@ -653,6 +773,7 @@ app.post('/api/auth/setup', asyncHandler(async (req, res) => {
   }
 
   sec.passwordHash = hashSecret(password);
+  sec.tokenVersion = (sec.tokenVersion || 1) + 1;
   let generatedRecoveryKey = null;
   if (!sec.recoveryKeyHash || req.body?.rotateRecovery === true) {
     generatedRecoveryKey = `TV-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -662,8 +783,9 @@ app.post('/api/auth/setup', asyncHandler(async (req, res) => {
     sec.protectTv = req.body.protectTv;
   }
   await writeSecurityConfig(sec);
+  clearRateLimit(`ip:${ip}`);
 
-  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({
     ok: true,
@@ -677,7 +799,8 @@ app.post('/api/auth/setup', asyncHandler(async (req, res) => {
 app.post('/api/auth/login', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const ip = req.ip || 'unknown';
-  const rate = checkRateLimit(ip);
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const rate = checkRateLimit(`ip:${ip}`, email ? `acct:${email}` : null);
   if (!rate.allowed) {
     return res.status(429).json({ error: `Too many failed attempts. Try again in ${rate.retryAfter}s.` });
   }
@@ -687,15 +810,14 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
     return res.status(400).json({ error: 'Initial admin password is not set yet.' });
   }
 
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
 
   if (email !== sec.adminEmail || !verifySecret(password, sec.passwordHash)) {
-    recordFailedAttempt(ip);
+    recordFailedAttempt(`ip:${ip}`, `acct:${sec.adminEmail}`);
     return res.status(401).json({ error: 'Invalid Gmail or Password.' });
   }
 
-  clearRateLimit(ip);
+  clearRateLimit(`ip:${ip}`, `acct:${sec.adminEmail}`);
 
   // If Gmail 2FA OTP is enabled and SMTP is configured, send 6-digit OTP to Gmail
   if (sec.requireEmailOtp && isGmailSmtpConfigured()) {
@@ -715,7 +837,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
     });
   }
 
-  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion || 1);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({
     ok: true,
@@ -728,7 +850,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
 app.post('/api/auth/verify-otp', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const ip = req.ip || 'unknown';
-  const rate = checkRateLimit(ip);
+  const rate = checkRateLimit(`ip:${ip}`, `otp:${ADMIN_EMAIL}`);
   if (!rate.allowed) {
     return res.status(429).json({ error: `Too many attempts. Try again in ${rate.retryAfter}s.` });
   }
@@ -746,21 +868,26 @@ app.post('/api/auth/verify-otp', asyncHandler(async (req, res) => {
   if (!verifySecret(otp, stateOtp.codeHash)) {
     stateOtp.attempts += 1;
     await writeSecurityConfig(sec);
-    recordFailedAttempt(ip);
+    recordFailedAttempt(`ip:${ip}`, `otp:${ADMIN_EMAIL}`);
     return res.status(401).json({ error: 'Incorrect verification code.' });
   }
 
   sec.otpState = null;
   await writeSecurityConfig(sec);
-  clearRateLimit(ip);
+  clearRateLimit(`ip:${ip}`, `otp:${ADMIN_EMAIL}`);
 
-  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion || 1);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({ ok: true, authenticated: true });
 }));
 
 app.post('/api/auth/google', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const ip = req.ip || 'unknown';
+  const rate = checkRateLimit(`ip:${ip}`);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: `Too many attempts. Try again in ${rate.retryAfter}s.` });
+  }
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) {
     return res.status(400).json({ error: 'Google Sign-In is not configured (GOOGLE_CLIENT_ID missing).' });
@@ -773,16 +900,19 @@ app.post('/api/auth/google', asyncHandler(async (req, res) => {
 
   const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
   if (!verifyRes.ok) {
+    recordFailedAttempt(`ip:${ip}`);
     return res.status(401).json({ error: 'Invalid Google sign-in token.' });
   }
   const info = await verifyRes.json();
   const sec = await readSecurityConfig();
 
   if (info.aud !== clientId || info.email_verified !== 'true' || String(info.email || '').toLowerCase() !== sec.adminEmail) {
+    recordFailedAttempt(`ip:${ip}`);
     return res.status(403).json({ error: `Access denied. Only ${sec.adminEmail} is authorized.` });
   }
 
-  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  clearRateLimit(`ip:${ip}`);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion || 1);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({ ok: true, authenticated: true });
 }));
@@ -790,7 +920,7 @@ app.post('/api/auth/google', asyncHandler(async (req, res) => {
 app.post('/api/auth/forgot', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const ip = req.ip || 'unknown';
-  const rate = checkRateLimit(ip);
+  const rate = checkRateLimit(`ip:${ip}`, `forgot:${ADMIN_EMAIL}`);
   if (!rate.allowed) {
     return res.status(429).json({ error: `Too many requests. Try again in ${rate.retryAfter}s.` });
   }
@@ -798,7 +928,7 @@ app.post('/api/auth/forgot', asyncHandler(async (req, res) => {
   const sec = await readSecurityConfig();
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   if (email !== sec.adminEmail) {
-    recordFailedAttempt(ip);
+    recordFailedAttempt(`ip:${ip}`, `forgot:${ADMIN_EMAIL}`);
     return res.status(403).json({ error: `Only authorized Gmail (${sec.adminEmail}) can reset password.` });
   }
 
@@ -831,7 +961,7 @@ app.post('/api/auth/forgot', asyncHandler(async (req, res) => {
 app.post('/api/auth/reset-password', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const ip = req.ip || 'unknown';
-  const rate = checkRateLimit(ip);
+  const rate = checkRateLimit(`ip:${ip}`, `reset:${ADMIN_EMAIL}`);
   if (!rate.allowed) {
     return res.status(429).json({ error: `Too many attempts. Try again in ${rate.retryAfter}s.` });
   }
@@ -842,7 +972,7 @@ app.post('/api/auth/reset-password', asyncHandler(async (req, res) => {
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
 
   if (email !== sec.adminEmail) {
-    recordFailedAttempt(ip);
+    recordFailedAttempt(`ip:${ip}`, `reset:${ADMIN_EMAIL}`);
     return res.status(403).json({ error: 'Unauthorized Gmail address.' });
   }
   if (newPassword.length < 6 || newPassword.length > 64) {
@@ -863,16 +993,17 @@ app.post('/api/auth/reset-password', asyncHandler(async (req, res) => {
       sec.otpState.attempts += 1;
       await writeSecurityConfig(sec);
     }
-    recordFailedAttempt(ip);
+    recordFailedAttempt(`ip:${ip}`, `reset:${ADMIN_EMAIL}`);
     return res.status(401).json({ error: 'Invalid OTP or Recovery Key.' });
   }
 
   sec.passwordHash = hashSecret(newPassword);
+  sec.tokenVersion = (sec.tokenVersion || 1) + 1;
   sec.otpState = null;
   await writeSecurityConfig(sec);
-  clearRateLimit(ip);
+  clearRateLimit(`ip:${ip}`, `reset:${ADMIN_EMAIL}`, `acct:${sec.adminEmail}`);
 
-  const token = createSessionToken(sec.sessionSecret, sec.adminEmail);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion);
   res.setHeader('Set-Cookie', buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({ ok: true, authenticated: true, message: 'Password reset successful!' });
 }));
@@ -882,8 +1013,20 @@ app.post('/api/auth/rotate-recovery', requireStudioAuth, asyncHandler(async (_re
   const sec = await readSecurityConfig();
   const recoveryKey = `TV-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   sec.recoveryKeyHash = hashSecret(recoveryKey);
+  sec.tokenVersion = (sec.tokenVersion || 1) + 1;
   await writeSecurityConfig(sec);
+  const token = createSessionToken(sec.sessionSecret, sec.adminEmail, sec.tokenVersion);
+  res.setHeader('Set-Cookie', buildCookieHeader(_req, token, Math.floor(SESSION_TTL_MS / 1000)));
   res.json({ ok: true, recoveryKey });
+}));
+
+app.post('/api/auth/logout-all', requireStudioAuth, asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const sec = await readSecurityConfig();
+  sec.tokenVersion = (sec.tokenVersion || 1) + 1;
+  await writeSecurityConfig(sec);
+  res.setHeader('Set-Cookie', buildCookieHeader(req, '', 0));
+  res.json({ ok: true });
 }));
 
 app.post('/api/auth/logout', (req, res) => {
@@ -1713,11 +1856,12 @@ app.post('/api/restore', requireStudioAuth, asyncHandler(async (req, res) => {
       if (existingIds.has(id)) continue;
 
       let validUrl = null;
-      if (s.type !== 'text' && typeof s.url === 'string') {
+      if (s.type !== 'text' && typeof s.url === 'string' && s.url.trim()) {
         if (s.url.startsWith('/uploads/')) {
-          const exists = await storageAdapter.mediaExists(path.basename(s.url));
+          const base = path.basename(s.url);
+          const exists = await storageAdapter.mediaExists(base);
           if (!exists) continue;
-          validUrl = `/uploads/${path.basename(s.url)}`;
+          validUrl = `/uploads/${base}`;
         } else if (isValidHttpUrl(s.url)) {
           validUrl = s.url;
         } else {
